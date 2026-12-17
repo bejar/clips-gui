@@ -1,0 +1,70 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clips-gui"
+dynamic = ["version"]
+description = "A native desktop GUI front end for the CLIPS expert system engine"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+keywords = ["clips", "expert-system", "rules", "inference", "ide", "qt", "pyside6"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Interpreters",
+]
+dependencies = [
+    "PySide6>=6.5",
+    "clipspy>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "bumpver",
+    "build",
+    "twine",
+]
+
+[project.gui-scripts]
+clips-gui = "clips_gui.app:main"
+
+# Uncomment and fill in once the GitHub repository exists:
+# [project.urls]
+# Homepage = "https://github.com/<owner>/clips-gui"
+# Issues = "https://github.com/<owner>/clips-gui/issues"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.dynamic]
+version = { attr = "clips_gui.__version__" }
+
+[tool.setuptools.package-data]
+clips_gui = ["resources/*.svg", "translations/*.json"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# -- version management ----------------------------------------------------
+# bump the version with:  bumpver update --patch   (or --minor / --major)
+
+[tool.bumpver]
+current_version = "0.1.0"
+version_pattern = "MAJOR.MINOR.PATCH"
+commit_message = "bump version {old_version} -> {new_version}"
+commit = false
+tag = false
+push = false
+
+[tool.bumpver.file_patterns]
+"src/clips_gui/__init__.py" = [
+    '__version__ = "{version}"',
+]

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=CLIPS GUI
+GenericName=Expert System IDE
+GenericName[es]=IDE para sistemas expertos
+GenericName[ca]=IDE per a sistemes experts
+Comment=Graphical front end for the CLIPS expert system engine
+Comment[es]=Interfaz gráfica para el motor de sistemas expertos CLIPS
+Comment[ca]=Interfície gràfica per al motor de sistemes experts CLIPS
+Exec=clips-gui
+Icon=clips-gui
+Terminal=false
+Categories=Development;IDE;
+Keywords=clips;expert;system;rules;inference;
+StartupWMClass=clips-gui
