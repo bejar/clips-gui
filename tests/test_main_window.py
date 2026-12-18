@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -36,6 +37,35 @@ class SaveOutputTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.engine.shutdown()
         self._tmp.cleanup()
+
+    def _wait_for_run(self) -> None:
+        deadline = time.time() + 10
+        while self.engine.is_running and time.time() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.005)
+        QApplication.processEvents()
+
+    def test_run_echoes_command(self) -> None:
+        self.window._run_clips()
+        self._wait_for_run()
+        self.assertIn("CLIPS> (run)", self.window._console.toPlainText())
+
+    def test_step_echoes_command(self) -> None:
+        editor = self.window._tabs.current_editor()
+        editor.setPlainText("(defrule r1 (a) =>)")
+        self.window._load_into_clips()
+        self.engine.environment.assert_string("(a)")
+        self.window._step_clips()
+        self._wait_for_run()
+        self.assertIn("CLIPS> (run 1)", self.window._console.toPlainText())
+
+    def test_reset_echoes_command(self) -> None:
+        self.window._reset_engine()
+        self.assertIn("CLIPS> (reset)", self.window._console.toPlainText())
+
+    def test_clear_engine_echoes_command(self) -> None:
+        self.window._clear_engine()
+        self.assertIn("CLIPS> (clear)", self.window._console.toPlainText())
 
     def test_write_output_saves_console_text(self) -> None:
         self.window._console.append_output("hello\n")

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtGui import (
+    QAction,
     QColor,
     QFontDatabase,
     QKeyEvent,
@@ -18,6 +19,10 @@ from .highlighter import is_dark_palette
 _MAX_BLOCKS = 10_000
 PROMPT = "CLIPS> "
 
+FONT_SIZE_KEY = "ui/console-font-size"
+MIN_FONT_SIZE = 6
+MAX_FONT_SIZE = 32
+
 
 class CliConsole(QPlainTextEdit):
     """A terminal-like widget: output transcript with a live prompt line.
@@ -29,7 +34,7 @@ class CliConsole(QPlainTextEdit):
 
     commandSubmitted = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, settings: QSettings | None = None) -> None:
         super().__init__(parent)
         self.setReadOnly(True)
         self.setTextInteractionFlags(
@@ -39,6 +44,21 @@ class CliConsole(QPlainTextEdit):
         self.setUndoRedoEnabled(False)
         self.setMaximumBlockCount(_MAX_BLOCKS)
         self.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+
+        self._settings = settings
+        default_size = self.font().pointSize()
+        self._default_font_size = default_size if default_size > 0 else 10
+        self._font_size = self._default_font_size
+        stored = settings.value(FONT_SIZE_KEY, self._default_font_size) if settings else None
+        if stored is not None:
+            try:
+                self._font_size = int(stored)
+            except (TypeError, ValueError):
+                self._font_size = self._default_font_size
+        self._font_size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, self._font_size))
+
+        self._create_zoom_actions()
+        self._apply_font_size()
 
         self._dark = is_dark_palette(self.palette())
         self._input_enabled = True
@@ -51,6 +71,71 @@ class CliConsole(QPlainTextEdit):
         self._line_error = False
         self._open_prompt_line()
 
+    # -- font size ---------------------------------------------------------
+
+    def _create_zoom_actions(self) -> None:
+        self._zoom_in_action = QAction(self.tr("Increase Font Size"), self)
+        self._zoom_in_action.setShortcut(QKeySequence(QKeySequence.StandardKey.ZoomIn))
+        self._zoom_in_action.triggered.connect(self.increase_font_size)
+        self._zoom_out_action = QAction(self.tr("Decrease Font Size"), self)
+        self._zoom_out_action.setShortcut(QKeySequence(QKeySequence.StandardKey.ZoomOut))
+        self._zoom_out_action.triggered.connect(self.decrease_font_size)
+        self._zoom_reset_action = QAction(self.tr("Reset Font Size"), self)
+        self._zoom_reset_action.setShortcut(QKeySequence("Ctrl+0"))
+        self._zoom_reset_action.triggered.connect(self.reset_font_size)
+        for action in (
+            self._zoom_in_action,
+            self._zoom_out_action,
+            self._zoom_reset_action,
+        ):
+            action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            self.addAction(action)
+
+    def font_size(self) -> int:
+        return self._font_size
+
+    def set_font_size(self, size: int) -> None:
+        self._font_size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, size))
+        self._apply_font_size()
+        if self._settings is not None:
+            self._settings.setValue(FONT_SIZE_KEY, self._font_size)
+            self._settings.sync()
+
+    def increase_font_size(self) -> None:
+        self.set_font_size(self._font_size + 1)
+
+    def decrease_font_size(self) -> None:
+        self.set_font_size(self._font_size - 1)
+
+    def reset_font_size(self) -> None:
+        self.set_font_size(self._default_font_size)
+
+    def _apply_font_size(self) -> None:
+        font = self.font()
+        font.setPointSize(self._font_size)
+        self.setFont(font)
+        self._zoom_in_action.setEnabled(self._font_size < MAX_FONT_SIZE)
+        self._zoom_out_action.setEnabled(self._font_size > MIN_FONT_SIZE)
+        self._zoom_reset_action.setEnabled(self._font_size != self._default_font_size)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        menu = self.createStandardContextMenu()
+        menu.addSeparator()
+        menu.addAction(self._zoom_in_action)
+        menu.addAction(self._zoom_out_action)
+        menu.addAction(self._zoom_reset_action)
+        menu.exec(event.globalPos())
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            if event.angleDelta().y() > 0:
+                self.increase_font_size()
+            elif event.angleDelta().y() < 0:
+                self.decrease_font_size()
+            event.accept()
+            return
+        super().wheelEvent(event)
+
     # -- transcript --------------------------------------------------------
 
     def append_output(self, text: str) -> None:
@@ -58,6 +143,10 @@ class CliConsole(QPlainTextEdit):
 
     def append_error(self, text: str) -> None:
         self._append(text, error=True)
+
+    def echo_command(self, command: str) -> None:
+        """Show a command in the transcript as if the user had typed it."""
+        self.append_output(f"{PROMPT}{command}\n")
 
     def _append(self, text: str, *, error: bool) -> None:
         """Feed engine output through a minimal terminal line model.

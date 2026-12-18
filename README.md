@@ -49,7 +49,8 @@ clips-gui
   refreshed automatically after runs
 - Integrated CLIPS-style console: inline `CLIPS>` prompt with command history,
   engine output interleaved like the CLI interpreter; the transcript can be
-  saved to a text file (Edit > Save Output...)
+  saved to a text file (Edit > Save Output...) and the font size is adjustable
+  from its context menu (Ctrl+wheel)
 - Debug helpers: watch rules/facts/activations, rule breakpoints, matches
 - English, Spanish and Catalan interface (View > Language; applies on restart)
 - Reset, Clear Engine, or Clear Working Memory (facts + instances, keeping rules)

@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from clips_gui.widgets.cli_console import CliConsole
+from clips_gui.widgets.cli_console import MAX_FONT_SIZE, MIN_FONT_SIZE, CliConsole
 
 _app: QApplication | None = None
 
@@ -46,6 +48,11 @@ class CliConsoleTest(unittest.TestCase):
         lines = self.lines()
         self.assertEqual(lines[-2], "CLIPS> (assert (a))")
         self.assertEqual(lines[-1], "CLIPS> ")
+
+    def test_echo_command_before_prompt(self) -> None:
+        self.console.echo_command("(run)")
+        self.assertEqual(self.lines()[-2], "CLIPS> (run)")
+        self.assertEqual(self.lines()[-1], "CLIPS> ")
 
     def test_output_goes_before_prompt(self) -> None:
         self.console.append_output("hello\n")
@@ -129,6 +136,39 @@ class CliConsoleTest(unittest.TestCase):
         self.console.append_output("hello\n")
         self.console.clear()
         self.assertEqual(self.console.toPlainText(), "CLIPS> ")
+
+    # -- font size ---------------------------------------------------------
+
+    def test_font_size_actions(self) -> None:
+        default = self.console.font_size()
+        self.console.increase_font_size()
+        self.assertEqual(self.console.font().pointSize(), default + 1)
+        self.console.decrease_font_size()
+        self.console.decrease_font_size()
+        self.assertEqual(self.console.font_size(), default - 1)
+        self.console.reset_font_size()
+        self.assertEqual(self.console.font_size(), default)
+
+    def test_font_size_is_clamped(self) -> None:
+        self.console.set_font_size(1000)
+        self.assertEqual(self.console.font_size(), MAX_FONT_SIZE)
+        self.assertFalse(self.console._zoom_in_action.isEnabled())
+        self.console.set_font_size(-5)
+        self.assertEqual(self.console.font_size(), MIN_FONT_SIZE)
+        self.assertFalse(self.console._zoom_out_action.isEnabled())
+
+    def test_font_size_is_persisted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = QSettings(
+                str(Path(tmp) / "settings.ini"), QSettings.Format.IniFormat
+            )
+            first = CliConsole(settings=settings)
+            first.increase_font_size()
+            expected = first.font_size()
+            first.deleteLater()
+            second = CliConsole(settings=settings)
+            self.assertEqual(second.font_size(), expected)
+            second.deleteLater()
 
 
 if __name__ == "__main__":

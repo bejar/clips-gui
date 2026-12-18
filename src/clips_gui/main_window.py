@@ -40,7 +40,7 @@ class MainWindow(QMainWindow):
         self._tabs = EditorTabs(self)
         self.setCentralWidget(self._tabs)
 
-        self._console = CliConsole(self)
+        self._console = CliConsole(self, settings=self._settings)
         output_container = QWidget(self)
         output_layout = QVBoxLayout(output_container)
         output_layout.setContentsMargins(0, 0, 0, 0)
@@ -664,6 +664,7 @@ class MainWindow(QMainWindow):
             self.refresh_views()
 
     def _reset_engine(self) -> None:
+        self._console.echo_command("(reset)")
         try:
             self._engine.reset()
         except EngineError as exc:
@@ -675,6 +676,7 @@ class MainWindow(QMainWindow):
             self.refresh_views()
 
     def _clear_engine(self) -> None:
+        self._console.echo_command("(clear)")
         try:
             self._engine.clear()
         except EngineError as exc:
@@ -707,11 +709,13 @@ class MainWindow(QMainWindow):
     def _run_clips(self) -> None:
         self._stepping = False
         self._clear_rule_highlights()
+        self._console.echo_command("(run)")
         self._engine.run()
 
     def _step_clips(self) -> None:
         self._stepping = True
         self._clear_rule_highlights()
+        self._console.echo_command("(run 1)")
         self._engine.run(limit=1)
 
     def _pause_clips(self) -> None:
@@ -809,7 +813,7 @@ class MainWindow(QMainWindow):
 
     def _repl_submit(self, command: str, echo: bool = False) -> None:
         if echo:
-            self._console.append_output(f"CLIPS> {command}\n")
+            self._console.echo_command(command)
         try:
             result = self._engine.eval_text(command)
         except EngineError as exc:
@@ -833,7 +837,7 @@ class MainWindow(QMainWindow):
 
     def _set_watch(self, kind: str, enabled: bool) -> None:
         command = "watch" if enabled else "unwatch"
-        self._console.append_output(f"CLIPS> ({command} {kind})\n")
+        self._console.echo_command(f"({command} {kind})")
         try:
             self._engine.set_watch(kind, enabled)
         except EngineError as exc:
