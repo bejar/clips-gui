@@ -23,7 +23,7 @@ classifiers = [
 ]
 dependencies = [
     "PySide6>=6.5",
-    "clipspy>=1.0",
+    "pexpect>=4.9",
 ]
 
 [project.optional-dependencies]
@@ -57,7 +57,7 @@ where = ["src"]
 # bump the version with:  bumpver update --patch   (or --minor / --major)
 
 [tool.bumpver]
-current_version = "0.1.1"
+current_version = "0.1.2"
 version_pattern = "MAJOR.MINOR.PATCH"
 commit_message = "bump version {old_version} -> {new_version}"
 commit = false

@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QDialog,
     QDockWidget,
     QFileDialog,
     QInputDialog,
@@ -20,14 +21,16 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
+from .clips_process import find_clips_binary
 from .document import EditorDocument
-from .engine import Engine, EngineError
+from .engine import Engine, EngineError, has_error_marker, quote_clips_string
 from .i18n import get_language, set_language, tr_args, trn
 from .session import load_session, save_session
 from .widgets.agenda_view import AgendaView
 from .widgets.cli_console import CliConsole
 from .widgets.editor_tabs import EditorTabs
 from .widgets.facts_view import FactsView
+from .widgets.settings_dialog import SettingsDialog
 
 class MainWindow(QMainWindow):
     def __init__(self, engine: Engine, settings: QSettings | None = None, parent=None) -> None:
@@ -36,6 +39,8 @@ class MainWindow(QMainWindow):
         self._settings = settings if settings is not None else QSettings()
         self._stepping = False
         self._last_rule: str | None = None
+        self._console_pending = False
+        self._pending_batch_name: str | None = None
 
         self._tabs = EditorTabs(self)
         self.setCentralWidget(self._tabs)
@@ -77,13 +82,15 @@ class MainWindow(QMainWindow):
         self._engine.output.connect(self._console.append_output)
         self._engine.error.connect(self._console.append_error)
         self._engine.run_started.connect(self._on_run_started)
-        self._engine.run_progress.connect(self._on_run_progress)
         self._engine.run_finished.connect(self._on_run_finished)
         self._engine.run_paused.connect(self._on_run_paused)
         self._engine.run_failed.connect(self._on_run_failed)
         self._engine.run_stopped.connect(self._on_run_stopped)
         self._engine.rule_highlighted.connect(self._on_rule_highlighted)
+        self._engine.input_requested.connect(self._on_input_requested)
+        self._engine.console_command_finished.connect(self._on_console_command_finished)
         self._console.commandSubmitted.connect(self._repl_submit)
+        self._console.inputProvided.connect(self._provide_console_input)
         self._facts_view.refreshRequested.connect(self.refresh_views)
         self._facts_view.retractRequested.connect(self._retract_fact)
         self._agenda_view.refreshRequested.connect(self.refresh_views)
@@ -199,6 +206,11 @@ class MainWindow(QMainWindow):
             QKeySequence("Ctrl+Shift+O"),
             style.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton),
         )
+        self._batch_load_action = self._action(
+            self.tr("&Batch Load File..."),
+            self._batch_load_file_into_clips,
+            QKeySequence("Ctrl+Shift+B"),
+        )
         self._run_action = self._action(
             self.tr("&Run"),
             self._run_clips,
@@ -258,10 +270,14 @@ class MainWindow(QMainWindow):
         self._clear_console_action = self._action(
             self.tr("Clear C&onsole"), self._console.clear
         )
+        self._settings_action = self._action(
+            self.tr("&Settings..."), self._show_settings
+        )
 
         self._idle_only_actions = (
             self._load_action,
             self._load_file_action,
+            self._batch_load_action,
             self._run_action,
             self._step_action,
             self._reset_action,
@@ -274,6 +290,7 @@ class MainWindow(QMainWindow):
             self._watch_rules_action,
             self._watch_facts_action,
             self._watch_activations_action,
+            self._settings_action,
         )
 
     def _create_menus(self) -> None:
@@ -286,6 +303,8 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(self._close_tab_action)
         file_menu.addAction(self._close_all_tabs_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self._settings_action)
         file_menu.addSeparator()
         file_menu.addAction(self._exit_action)
 
@@ -304,6 +323,7 @@ class MainWindow(QMainWindow):
         clips_menu = self.menuBar().addMenu(self.tr("&CLIPS"))
         clips_menu.addAction(self._load_action)
         clips_menu.addAction(self._load_file_action)
+        clips_menu.addAction(self._batch_load_action)
         clips_menu.addSeparator()
         clips_menu.addAction(self._run_action)
         clips_menu.addAction(self._pause_action)
@@ -648,6 +668,24 @@ class MainWindow(QMainWindow):
         if file_name:
             self._load_path_into_clips(Path(file_name))
 
+    def _batch_load_file_into_clips(self) -> None:
+        start_dir = ""
+        current = self._tabs.current_document()
+        if current is not None and current.path is not None:
+            start_dir = str(current.path.parent)
+        file_name, _ = QFileDialog.getOpenFileName(
+            self, self.tr("Batch load CLIPS file"), start_dir, self._file_filter()
+        )
+        if file_name:
+            self._batch_load_path(Path(file_name))
+
+    def _batch_load_path(self, path: Path) -> None:
+        # batch* runs silently (no prompt echo per command), which keeps prompt
+        # detection reliable, and still lets (readline) inside the file read
+        # stdin through the console.
+        self._pending_batch_name = path.name
+        self._repl_submit(f'(batch* "{quote_clips_string(str(path))}")', echo=True)
+
     def _load_path_into_clips(self, path: Path) -> None:
         try:
             self._engine.load_file(path)
@@ -727,66 +765,40 @@ class MainWindow(QMainWindow):
         for action in self._idle_only_actions:
             action.setEnabled(not running)
         self._pause_action.setEnabled(running)
-        self._console.set_input_enabled(not running)
+        if running:
+            self._console.set_input_enabled(False)
+        else:
+            self._console.end_stdin()
+            self._console.set_input_enabled(True)
 
     def _on_run_started(self) -> None:
         self._set_running_ui(True)
         self.statusBar().showMessage(self.tr("Running..."))
 
-    def _on_run_progress(self, total: int) -> None:
-        self.statusBar().showMessage(
-            trn(self, "Running... %1 rule fired", "Running... %1 rules fired", total)
-        )
-
-    def _on_run_finished(self, exhausted: bool, total: int) -> None:
+    def _on_run_finished(self, exhausted: bool) -> None:
         if self._stepping:
             self._stepping = False
-            fired = self._last_rule or self.tr("no rule")
-            if exhausted:
-                message = self.tr("Step finished - fired %1, agenda empty")
-            else:
-                message = self.tr("Step finished - fired %1, agenda not empty")
-            self.statusBar().showMessage(tr_args(message, fired), 8000)
-        elif exhausted:
-            self.statusBar().showMessage(
-                trn(
-                    self,
-                    "Run finished - %1 rule fired, agenda empty",
-                    "Run finished - %1 rules fired, agenda empty",
-                    total,
-                ),
-                8000,
+            message = (
+                self.tr("Step finished - agenda empty")
+                if exhausted
+                else self.tr("Step finished - agenda not empty")
             )
+            self.statusBar().showMessage(message, 8000)
+        elif exhausted:
+            self.statusBar().showMessage(self.tr("Run finished - agenda empty"), 8000)
         elif self._last_rule:
             self.statusBar().showMessage(
-                trn(
-                    self,
-                    "Run stopped - %1 rule fired, next: %2",
-                    "Run stopped - %1 rules fired, next: %2",
-                    total,
-                    self._last_rule,
-                ),
+                tr_args(self.tr("Run stopped - agenda not empty, next: %1"), self._last_rule),
                 8000,
             )
         else:
-            self.statusBar().showMessage(
-                trn(self, "Run stopped - %1 rule fired", "Run stopped - %1 rules fired", total),
-                8000,
-            )
+            self.statusBar().showMessage(self.tr("Run stopped - agenda not empty"), 8000)
 
-    def _on_run_paused(self, total: int) -> None:
+    def _on_run_paused(self) -> None:
         if self._last_rule:
-            message = trn(
-                self,
-                "Run paused - %1 rule fired, next: %2",
-                "Run paused - %1 rules fired, next: %2",
-                total,
-                self._last_rule,
-            )
+            message = tr_args(self.tr("Run paused - next: %1"), self._last_rule)
         else:
-            message = trn(
-                self, "Run paused - %1 rule fired", "Run paused - %1 rules fired", total
-            )
+            message = self.tr("Run paused")
         self.statusBar().showMessage(message, 8000)
 
     def _on_rule_highlighted(self, rule: str) -> None:
@@ -812,18 +824,60 @@ class MainWindow(QMainWindow):
     # -- views and REPL ----------------------------------------------------
 
     def _repl_submit(self, command: str, echo: bool = False) -> None:
+        if self._console_pending:
+            return
         if echo:
             self._console.echo_command(command)
+        self._console_pending = True
+        self._set_console_busy(True)
         try:
-            result = self._engine.eval_text(command)
+            self._engine.eval_text_async(command)
         except EngineError as exc:
-            self._console.flush_pending()
+            self._console_pending = False
+            self._set_console_busy(False)
             self._console.append_error(f"{exc}\n")
-        else:
-            self._console.flush_pending()
-            if result:
-                self._console.append_output(f"{result}\n")
+
+    def _on_input_requested(self) -> None:
+        self._console.begin_stdin()
+        self._console.focus_input()
+        self.statusBar().showMessage(self.tr("CLIPS is waiting for input"))
+
+    def _provide_console_input(self, line: str) -> None:
+        self._engine.provide_input(line)
+
+    def _on_console_command_finished(self, output: str, error: str) -> None:
+        self._console_pending = False
+        self._console.flush_pending()
+        if error:
+            self._console.append_error(f"{error}\n")
+        elif output:
+            text = output if output.endswith("\n") else output + "\n"
+            if has_error_marker(output):
+                self._console.append_error(text)
+            else:
+                self._console.append_output(text)
+        batch_name, self._pending_batch_name = self._pending_batch_name, None
+        self._set_console_busy(False)
+        if batch_name is not None:
+            if error or (output and has_error_marker(output)):
+                self.statusBar().showMessage(self.tr("Batch load failed"), 5000)
+            else:
+                self.statusBar().showMessage(
+                    tr_args(self.tr("Batch file executed: %1"), batch_name), 5000
+                )
+                self._clear_rule_highlights()
+                self._reset_watch_actions()
         self.refresh_views()
+
+    def _set_console_busy(self, busy: bool) -> None:
+        for action in self._idle_only_actions:
+            action.setEnabled(not busy)
+        self._pause_action.setEnabled(busy)
+        if busy:
+            self._console.set_input_enabled(False)
+        else:
+            self._console.end_stdin()
+            self._console.set_input_enabled(True)
 
     def _retract_fact(self, index: int) -> None:
         try:
@@ -906,15 +960,29 @@ class MainWindow(QMainWindow):
             tr_args(
                 self.tr(
                     "CLIPS GUI %1\n\nA native desktop front end for the CLIPS expert system "
-                    "engine, built with PySide6 and clipspy."
+                    "engine, built with PySide6 and the CLIPS interpreter."
                 ),
                 __version__,
             ),
         )
 
+    def _show_settings(self) -> None:
+        dialog = SettingsDialog(self._engine.binary, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        binary = dialog.binary()
+        self._settings.setValue("engine/binary", binary or "")
+        self._settings.sync()
+        try:
+            self._engine.set_binary(binary or find_clips_binary(self._settings))
+        except EngineError as exc:
+            self._console.append_error(f"{exc}\n")
+            return
+        self._console.append_output(self.tr("CLIPS interpreter updated.") + "\n")
+        self.refresh_views()
+
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
-        if self._engine.is_running:
-            self._engine.shutdown()
+        self._engine.shutdown()
         for document in self._tabs.documents():
             if not self._maybe_save(document):
                 event.ignore()

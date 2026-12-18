@@ -3,15 +3,10 @@
 
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all
-
 # SPECPATH is the directory containing this spec file (packaging/).
 ROOT = Path(SPECPATH).resolve().parent
 
-# clipspy ships a CFFI extension and the CLIPS shared library as package data.
-clips_datas, clips_binaries, clips_hiddenimports = collect_all("clips")
-
-datas = clips_datas + [
+datas = [
     (str(ROOT / "src" / "clips_gui" / "resources"), "clips_gui/resources"),
     (str(ROOT / "src" / "clips_gui" / "translations"), "clips_gui/translations"),
 ]
@@ -19,9 +14,9 @@ datas = clips_datas + [
 a = Analysis(
     [str(ROOT / "packaging" / "clips_gui_entry.py")],
     pathex=[str(ROOT / "src")],
-    binaries=clips_binaries,
+    binaries=[],
     datas=datas,
-    hiddenimports=clips_hiddenimports,
+    hiddenimports=[],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

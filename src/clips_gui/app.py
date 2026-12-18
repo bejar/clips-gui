@@ -9,6 +9,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from .clips_process import find_clips_binary
 from .engine import Engine
 from .i18n import get_language, install_translators
 from .main_window import MainWindow
@@ -26,10 +27,12 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationDisplayName("CLIPS GUI")
     app.setOrganizationName("CLIPS GUI")
     app.setWindowIcon(app_icon())
-    install_translators(app, get_language(QSettings()))
 
-    engine = Engine()
-    window = MainWindow(engine)
+    settings = QSettings()
+    install_translators(app, get_language(settings))
+
+    engine = Engine(binary=find_clips_binary(settings))
+    window = MainWindow(engine, settings=settings)
     window.show()
     return app.exec()
 

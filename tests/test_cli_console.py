@@ -137,6 +137,33 @@ class CliConsoleTest(unittest.TestCase):
         self.console.clear()
         self.assertEqual(self.console.toPlainText(), "CLIPS> ")
 
+    # -- stdin mode ---------------------------------------------------------
+
+    def test_stdin_mode_routes_line_and_waits(self) -> None:
+        inputs: list[str] = []
+        self.console.inputProvided.connect(inputs.append)
+        self.console.begin_stdin()
+        self.assertEqual(self.lines()[-1], "[stdin] ")
+        self.type_text("hello")
+        self.press(Qt.Key.Key_Return)
+        self.assertEqual(inputs, ["hello"])
+        self.assertEqual(self.lines()[-2], "[stdin] hello")
+        self.assertEqual(self.lines()[-1], "[stdin] ")
+        self.assertFalse(self.console._input_enabled)
+
+    def test_stdin_mode_accepts_empty_line(self) -> None:
+        inputs: list[str] = []
+        self.console.inputProvided.connect(inputs.append)
+        self.console.begin_stdin()
+        self.press(Qt.Key.Key_Return)
+        self.assertEqual(inputs, [""])
+
+    def test_end_stdin_restores_prompt(self) -> None:
+        self.console.begin_stdin()
+        self.console.end_stdin()
+        self.assertEqual(self.lines()[-1], "CLIPS> ")
+        self.assertTrue(self.console._input_enabled)
+
     # -- font size ---------------------------------------------------------
 
     def test_font_size_actions(self) -> None:

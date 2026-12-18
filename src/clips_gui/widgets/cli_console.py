@@ -18,6 +18,7 @@ from .highlighter import is_dark_palette
 
 _MAX_BLOCKS = 10_000
 PROMPT = "CLIPS> "
+STDIN_PROMPT = "[stdin] "
 
 FONT_SIZE_KEY = "ui/console-font-size"
 MIN_FONT_SIZE = 6
@@ -33,6 +34,7 @@ class CliConsole(QPlainTextEdit):
     """
 
     commandSubmitted = Signal(str)
+    inputProvided = Signal(str)  # a line of stdin for (readline) / (read)
 
     def __init__(self, parent: QWidget | None = None, settings: QSettings | None = None) -> None:
         super().__init__(parent)
@@ -69,6 +71,8 @@ class CliConsole(QPlainTextEdit):
         self._line: list[str] = []
         self._line_cursor = 0
         self._line_error = False
+        self._prompt_prefix = PROMPT
+        self._stdin_mode = False
         self._open_prompt_line()
 
     # -- font size ---------------------------------------------------------
@@ -218,6 +222,25 @@ class CliConsole(QPlainTextEdit):
         if enabled:
             self.flush_pending()
 
+    def begin_stdin(self) -> None:
+        """Switch the live prompt to stdin mode for ``(readline)`` / ``(read)``."""
+        self._stdin_mode = True
+        self._prompt_prefix = STDIN_PROMPT
+        self._buffer = ""
+        self._cursor = 0
+        self._rewrite_prompt()
+        self.set_input_enabled(True)
+
+    def end_stdin(self) -> None:
+        """Return the live prompt to normal command mode."""
+        if not self._stdin_mode:
+            return
+        self._stdin_mode = False
+        self._prompt_prefix = PROMPT
+        self._buffer = ""
+        self._cursor = 0
+        self._rewrite_prompt()
+
     def _open_prompt_line(self, new_block: bool = False) -> None:
         cursor = QTextCursor(self.document())
         cursor.movePosition(QTextCursor.MoveOperation.End)
@@ -234,8 +257,8 @@ class CliConsole(QPlainTextEdit):
         cursor.movePosition(
             QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
         )
-        cursor.insertText(PROMPT + self._buffer)
-        cursor.setPosition(block.position() + len(PROMPT) + self._cursor)
+        cursor.insertText(self._prompt_prefix + self._buffer)
+        cursor.setPosition(block.position() + len(self._prompt_prefix) + self._cursor)
         self.setTextCursor(cursor)
         self.ensureCursorVisible()
 
@@ -257,6 +280,14 @@ class CliConsole(QPlainTextEdit):
         self._rewrite_prompt()
 
     def _submit(self) -> None:
+        if self._stdin_mode:
+            line = self._buffer
+            # Keep the typed line as transcript and wait for the next request
+            # (another readline call or the command finishing).
+            self._open_prompt_line(new_block=True)
+            self.set_input_enabled(False)
+            self.inputProvided.emit(line)
+            return
         command = self._buffer
         if not command.strip():
             return

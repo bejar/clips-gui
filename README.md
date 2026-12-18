@@ -1,16 +1,20 @@
 # CLIPS GUI
 
 A native desktop front end for the [CLIPS](https://www.clipsrules.net/) expert
-system engine, written in Python with **PySide6** (Qt) and **clipspy** (the CLIPS
-engine embedded in-process).
+system engine, written in Python with **PySide6** (Qt). The GUI drives the
+native CLIPS interpreter installed on the machine as a subprocess.
 
 ## Requirements
 
 - Python 3.10+
-- PySide6
-- clipspy
+- PySide6 (installed with the package)
+- The **CLIPS interpreter** (`clips`) installed on the system, e.g.:
+  - Fedora: `sudo dnf install clips`
+  - Debian/Ubuntu: `sudo apt install clips`
 
-Both dependencies are declared in `pyproject.toml`.
+The interpreter is auto-detected (`CLIPS_BINARY` env var, then the saved
+setting, then `clips` on `PATH`); it can be changed in **File > Settings...**.
+Python dependencies are declared in `pyproject.toml`.
 
 ## Run from source
 
@@ -40,7 +44,8 @@ clips-gui
 - New / Open (multiple files at once) / Save / Save As / Close Tab for `.clp`
   files; reopening a file focuses its existing tab
 - Session restore: the tabs from the previous session reopen on launch
-- Load the current tab's buffer or a file from disk into the embedded CLIPS engine
+- Load the current tab's buffer or a file from disk into the CLIPS interpreter,
+  or run a batch file in the current session (CLIPS > Batch Load File...)
 - Run the agenda on a worker thread (GUI stays responsive) with Pause/Resume
   and single-step execution
 - Source-level stepper: Step, breakpoint stops and Pause highlight the active
@@ -48,9 +53,11 @@ clips-gui
 - Fact browser (grouped by template, with retract) and agenda viewer, both
   refreshed automatically after runs
 - Integrated CLIPS-style console: inline `CLIPS>` prompt with command history,
-  engine output interleaved like the CLI interpreter; the transcript can be
-  saved to a text file (Edit > Save Output...) and the font size is adjustable
-  from its context menu (Ctrl+wheel)
+  engine output interleaved like the CLI interpreter; a `(readline)` / `(read)`
+  call in a command, batch file or rule switches the prompt to `[stdin]` so the
+  next line typed is fed to the interpreter; the transcript can be saved to a
+  text file (Edit > Save Output...) and the font size is adjustable from its
+  context menu (Ctrl+wheel)
 - Debug helpers: watch rules/facts/activations, rule breakpoints, matches
 - English, Spanish and Catalan interface (View > Language; applies on restart)
 - Reset, Clear Engine, or Clear Working Memory (facts + instances, keeping rules)
@@ -71,7 +78,7 @@ stored in `QSettings`). The default follows the system locale.
 Translation catalogs live in `src/clips_gui/translations/clips_gui_<code>.json`
 as a flat map of English source text to translated text. Qt's own `qtbase`
 catalog is loaded alongside so standard dialog buttons are translated too.
-Messages printed by the embedded CLIPS engine itself remain in English.
+Messages printed by the CLIPS interpreter itself remain in English.
 
 ## Desktop app (Linux)
 
@@ -85,20 +92,8 @@ scripts/install_desktop.sh
 `build.sh` runs PyInstaller with `packaging/clips-gui.spec`; `install_desktop.sh`
 copies the bundle to `~/.local/share/clips-gui/`, symlinks the launcher into
 `~/.local/bin/` and registers "CLIPS GUI" in the application menu. The bundle in
-`dist/clips-gui/` is self-contained (PySide6 makes it ~240 MB).
-
-### Portable AppImage
-
-For a single-file, no-install build:
-
-```bash
-scripts/build.sh
-scripts/build_appimage.sh
-```
-
-This produces `dist/CLIPS-GUI-x86_64.AppImage` (~93 MB), which runs by
-double-clicking or `./CLIPS-GUI-x86_64.AppImage`. The first run of the script
-downloads `appimagetool` into `.appimage/tools/`.
+`dist/clips-gui/` is self-contained except for the CLIPS interpreter itself,
+which must be installed on the machine.
 
 ## Versioning
 
@@ -137,8 +132,8 @@ Credentials come from `~/.pypirc` or `TWINE_USERNAME` / `TWINE_PASSWORD`.
 ```
 src/clips_gui/
 ├── app.py                # QApplication setup and entry point
-├── engine.py             # facade over the CLIPS environment
-├── output_router.py      # CLIPS router forwarding output to the GUI
+├── clips_process.py      # native CLIPS interpreter subprocess (pty)
+├── engine.py             # facade over the interpreter + output parsers
 ├── main_window.py        # main window: menus, docks, toolbar
 ├── document.py           # EditorDocument: editor tab + file path
 ├── session.py            # QSettings-backed session save/load
@@ -148,7 +143,8 @@ src/clips_gui/
     ├── highlighter.py    # CLIPS syntax highlighting
     ├── cli_console.py    # integrated CLI console (output + inline prompt)
     ├── facts_view.py     # fact browser
-    └── agenda_view.py    # agenda viewer
+    ├── agenda_view.py    # agenda viewer
+    └── settings_dialog.py  # pick the CLIPS interpreter
 ```
 
 ## Contributing

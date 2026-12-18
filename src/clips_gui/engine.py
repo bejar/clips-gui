@@ -1,24 +1,20 @@
-"""Facade around a CLIPS environment, exposed to the GUI as Qt signals."""
+"""Facade over the native CLIPS interpreter, exposed to the GUI as Qt signals."""
 
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-import clips
-from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtCore import QObject, Signal, Slot
 
-from .output_router import OutputRouter
-
-# Rules fired per chunk while the agenda runs. Chunking keeps the GUI
-# responsive and gives Pause a chance to take effect.
-RUN_CHUNK = 200
+from .clips_process import ClipsProcess, ProcessError, find_clips_binary
 
 
 class EngineError(RuntimeError):
-    """Raised when CLIPS reports an error for an engine command."""
+    """Raised when CLIPS reports an error or the interpreter is unavailable."""
 
 
 @dataclass(frozen=True)
@@ -39,249 +35,235 @@ class ActivationInfo:
     salience: int
 
 
-class _RunWorker(QObject):
-    """Fires the CLIPS agenda in chunks on a worker thread."""
+_ERROR_MARKER = re.compile(r"^\[[A-Z]+\d+\]|^ERROR:", re.MULTILINE)
+_FACT_LINE = re.compile(r"^f-(\d+)\s+(.*)$")
+_AGENDA_LINE = re.compile(r"^\s*(?P<salience>-?\d+)\s+(?P<name>.+?): f-\d+\s*$")
+_TOTAL_LINE = re.compile(r"^For a total of (\d+)", re.MULTILINE)
+_INSTANCE_LINE = re.compile(r"^\[\S+\]", re.MULTILINE)
+_TEMPLATE_NAME = re.compile(r"\(\s*([^\s()]+)")
 
-    progress = Signal(int)  # rules fired in this chunk
-    finished = Signal(bool)  # True when the agenda is exhausted
-    paused = Signal()
-    failed = Signal(str)
-    rule_fired = Signal(str)  # rule that fired (step mode)
-    stopped_at = Signal(str)  # rule that will fire next (breakpoint/pause)
 
-    def __init__(self, env: clips.Environment, limit: int | None = None) -> None:
-        super().__init__()
-        self._env = env
-        self._limit = limit  # total firings for this run; None = until done
-        self._fired = 0
-        self._pause_requested = False
+def parse_facts(text: str) -> list[FactInfo]:
+    """Parse ``(facts)`` output into snapshots."""
+    facts = []
+    for line in text.splitlines():
+        match = _FACT_LINE.match(line)
+        if match is None:
+            continue
+        content = match.group(2).strip()
+        template = _TEMPLATE_NAME.match(content)
+        facts.append(
+            FactInfo(
+                index=int(match.group(1)),
+                template=template.group(1) if template else "",
+                content=content,
+                implied=False,
+            )
+        )
+    return facts
 
-    def request_pause(self) -> None:
-        # Plain attribute write from the GUI thread; picked up between chunks.
-        self._pause_requested = True
 
-    @Slot()
-    def run(self) -> None:
-        try:
-            while not self._pause_requested:
-                if self._limit is not None and self._fired >= self._limit:
-                    break
-                # The agenda is ordered in firing order: its head fires next.
-                upcoming = self._next_activation()
-                chunk = RUN_CHUNK
-                if self._limit is not None:
-                    chunk = min(RUN_CHUNK, self._limit - self._fired)
-                fired = self._env.run(chunk)
-                self._fired += fired
-                self.progress.emit(fired)
-                if fired < chunk:
-                    # Agenda drained, halted, or a breakpoint was hit.
-                    exhausted = not any(self._env.activations())
-                    if not exhausted:
-                        next_rule = self._next_activation()
-                        if next_rule:
-                            self.stopped_at.emit(next_rule)
-                    self.finished.emit(exhausted)
-                    return
-                if self._limit is not None and fired and upcoming:
-                    self.rule_fired.emit(upcoming)
-            if self._pause_requested:
-                next_rule = self._next_activation()
-                if next_rule:
-                    self.stopped_at.emit(next_rule)
-                self.paused.emit()
-            else:
-                exhausted = not any(self._env.activations())
-                self.finished.emit(exhausted)
-        except clips.CLIPSError as exc:
-            self.failed.emit(str(exc))
+def parse_agenda(text: str) -> list[ActivationInfo]:
+    """Parse ``(agenda)`` output into snapshots."""
+    activations = []
+    for line in text.splitlines():
+        match = _AGENDA_LINE.match(line)
+        if match is not None:
+            activations.append(
+                ActivationInfo(
+                    rule=match.group("name").strip(),
+                    salience=int(match.group("salience")),
+                )
+            )
+    return activations
 
-    def _next_activation(self) -> str:
-        activation = next(iter(self._env.activations()), None)
-        return str(activation.name) if activation is not None else ""
+
+def parse_rule_names(text: str) -> list[str]:
+    """Parse ``(list-defrules)`` output into rule names."""
+    names = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("For a total of"):
+            continue
+        names.append(line)
+    return names
+
+
+def parse_instance_count(text: str) -> int:
+    """Count instances in ``(instances)`` output."""
+    match = _TOTAL_LINE.search(text)
+    if match is not None:
+        return int(match.group(1))
+    return len(_INSTANCE_LINE.findall(text))
+
+
+def quote_clips_string(value: str) -> str:
+    """Escape a value for use inside a CLIPS string literal."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def has_error_marker(text: str) -> bool:
+    """True when CLIPS output contains an error report."""
+    return _ERROR_MARKER.search(text) is not None
 
 
 class Engine(QObject):
-    """Owns the embedded CLIPS environment.
+    """Owns the native CLIPS interpreter and exposes it to the GUI.
 
-    Engine output is re-emitted through the :attr:`output` and :attr:`error`
-    signals. The agenda is fired on a worker thread; its lifecycle is exposed
-    through the ``run_*`` signals.
+    The interpreter runs as a child process (see
+    :class:`~clips_gui.clips_process.ClipsProcess`). Its output is re-emitted
+    through :attr:`output` / :attr:`error`, and the agenda runs on a worker
+    thread whose lifecycle is exposed through the ``run_*`` signals.
     """
 
     output = Signal(str)
     error = Signal(str)
+    input_requested = Signal()  # interpreter is blocked on (readline)/(read)
+    console_command_finished = Signal(str, str)  # output, error ("" when none)
 
     run_started = Signal()
-    run_progress = Signal(int)  # total rules fired so far
-    run_finished = Signal(bool, int)  # agenda exhausted?, total fired
-    run_paused = Signal(int)  # total fired
+    run_finished = Signal(bool)  # agenda exhausted?
+    run_paused = Signal()
     run_failed = Signal(str)
-    run_stopped = Signal()  # worker thread is fully done
+    run_stopped = Signal()  # worker is fully done
     rule_highlighted = Signal(str)  # rule to reveal in the source editor
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(self, binary: str | None = None, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._env = clips.Environment()
-        self._router = OutputRouter(self._forward_output)
-        self._env.add_router(self._router)
-        self._loading_path: str | None = None
-        self._thread: QThread | None = None
-        self._worker: _RunWorker | None = None
+        self._binary = binary or find_clips_binary()
         self._running = False
-        self._fired_total = 0
+        self._process = self._create_process(self._binary)
+
+    def _create_process(self, binary: str | None) -> ClipsProcess:
+        process = ClipsProcess(binary, self)
+        process.output.connect(self.output)
+        process.input_requested.connect(self.input_requested)
+        process.send_finished.connect(self.console_command_finished)
+        process.run_finished.connect(self._on_process_run_finished)
+        process.run_paused.connect(self._on_process_run_paused)
+        process.run_failed.connect(self._on_process_run_failed)
+        process.run_stopped.connect(self._on_process_run_stopped)
+        process.rule_highlighted.connect(self.rule_highlighted)
+        return process
 
     @property
-    def environment(self) -> clips.Environment:
-        return self._env
+    def binary(self) -> str | None:
+        """Path of the configured CLIPS interpreter."""
+        return self._binary
+
+    def set_binary(self, binary: str | None) -> None:
+        """Swap the interpreter (restarts the child process)."""
+        if self._running:
+            raise EngineError(
+                self.tr("Cannot change the interpreter while rules are running.")
+            )
+        self._process.shutdown()
+        self._process.deleteLater()
+        self._binary = binary or find_clips_binary()
+        self._process = self._create_process(self._binary)
 
     @property
     def is_running(self) -> bool:
         return self._running
 
-    def _forward_output(self, name: str, message: str) -> None:
-        if self._loading_path is not None:
-            # Hide the temporary file used by load_text from the user.
-            message = message.replace(self._loading_path, "<editor buffer>")
-        if name == "stderr":
-            self.error.emit(message)
-        else:
-            self.output.emit(message)
-
-    # -- agenda execution --------------------------------------------------
-
-    def run(self, limit: int | None = None) -> None:
-        """Start (or continue) firing the agenda on a worker thread.
-
-        With ``limit`` set, at most that many rules fire (used by Step).
-        """
-        if self._running:
-            return
-        self._running = True
-        self._fired_total = 0
-
-        thread = QThread()
-        worker = _RunWorker(self._env, limit)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.progress.connect(self._on_progress)
-        worker.finished.connect(self._on_run_finished)
-        worker.paused.connect(self._on_run_paused)
-        worker.failed.connect(self._on_run_failed)
-        worker.rule_fired.connect(self._on_rule_highlighted)
-        worker.stopped_at.connect(self._on_rule_highlighted)
-        worker.finished.connect(thread.quit)
-        worker.paused.connect(thread.quit)
-        worker.failed.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        worker.paused.connect(worker.deleteLater)
-        worker.failed.connect(worker.deleteLater)
-        thread.finished.connect(self._on_thread_finished)
-        thread.finished.connect(thread.deleteLater)
-
-        self._thread = thread
-        self._worker = worker
-        self.run_started.emit()
-        thread.start()
-
-    def pause(self) -> None:
-        """Ask the agenda run to stop after the current chunk."""
-        if self._worker is not None:
-            self._worker.request_pause()
-
-    def shutdown(self, timeout_ms: int = 5000) -> None:
-        """Pause and wait for the worker thread (used when closing the app)."""
-        if self._thread is None:
-            return
-        if self._worker is not None:
-            self._worker.request_pause()
-        self._thread.quit()
-        self._thread.wait(timeout_ms)
-        self._running = False
-        self._thread = None
-        self._worker = None
-
-    @Slot(int)
-    def _on_progress(self, fired: int) -> None:
-        self._fired_total += fired
-        self.run_progress.emit(self._fired_total)
+    # -- worker signal handlers -------------------------------------------
 
     @Slot(bool)
-    def _on_run_finished(self, exhausted: bool) -> None:
-        self.run_finished.emit(exhausted, self._fired_total)
+    def _on_process_run_finished(self, exhausted: bool) -> None:
+        self.run_finished.emit(exhausted)
 
     @Slot()
-    def _on_run_paused(self) -> None:
-        self.run_paused.emit(self._fired_total)
+    def _on_process_run_paused(self) -> None:
+        self.run_paused.emit()
 
     @Slot(str)
-    def _on_run_failed(self, message: str) -> None:
+    def _on_process_run_failed(self, message: str) -> None:
         self.run_failed.emit(message)
 
-    @Slot(str)
-    def _on_rule_highlighted(self, rule: str) -> None:
-        self.rule_highlighted.emit(rule)
-
     @Slot()
-    def _on_thread_finished(self) -> None:
+    def _on_process_run_stopped(self) -> None:
         self._running = False
-        self._thread = None
-        self._worker = None
         self.run_stopped.emit()
 
-    # -- database commands -------------------------------------------------
+    # -- helpers -----------------------------------------------------------
 
     def _ensure_idle(self) -> None:
         if self._running:
             raise EngineError(self.tr("The agenda is running; pause it first."))
 
-    def load_text(self, text: str) -> None:
-        """Clear the engine and load constructs from an editor buffer.
+    def _send(self, command: str) -> str:
+        try:
+            return self._process.send(command)
+        except ProcessError as exc:
+            raise EngineError(str(exc)) from exc
 
-        CLIPS only takes file paths for ``load``, so the buffer is written to
-        a temporary file first. Raises :class:`EngineError` if CLIPS rejects
-        the code.
-        """
+    def _send_and_show(self, command: str) -> str:
+        text = self._send(command)
+        if text.strip():
+            if _ERROR_MARKER.search(text):
+                self.error.emit(text)
+            else:
+                self.output.emit(text)
+        return text
+
+    # -- database commands -------------------------------------------------
+
+    def load_text(self, text: str) -> None:
+        """Clear the engine and load constructs from an editor buffer."""
         self._ensure_idle()
         self.clear()
         fd, path = tempfile.mkstemp(prefix="clips-gui-", suffix=".clp")
-        self._loading_path = path
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(text)
-            self._env.load(path)
-        except clips.CLIPSError as exc:
-            # Keep the internal temp path out of user-facing messages.
-            message = str(exc).replace(path, "<editor buffer>")
-            raise EngineError(message) from exc
+            self._load_path(path, display_path="<editor buffer>")
         finally:
-            self._loading_path = None
             os.unlink(path)
 
     def load_file(self, path: Path) -> None:
         """Clear the engine and load constructs from a CLIPS file on disk."""
         self._ensure_idle()
         self.clear()
-        try:
-            self._env.load(str(path))
-        except clips.CLIPSError as exc:
-            raise EngineError(str(exc)) from exc
+        self._load_path(str(path), display_path=str(path))
+
+    def _load_path(self, path: str, display_path: str) -> None:
+        response = self._send(f'(load "{quote_clips_string(path)}")')
+        stripped = response.strip()
+        succeeded = not stripped or stripped.splitlines()[-1].strip() == "TRUE"
+        message = response.replace(path, display_path)
+        if not succeeded:
+            lines = message.strip().splitlines()
+            if lines and lines[-1].strip() == "FALSE":
+                lines = lines[:-1]
+            raise EngineError("\n".join(lines).strip())
+        if _ERROR_MARKER.search(message):
+            # Loaded, but CLIPS reported warnings.
+            self.error.emit(message)
+
+    def batch_load_file(self, path: Path) -> str:
+        """Execute the commands in a CLIPS batch file in the current session.
+
+        Unlike :meth:`load_file` this does not clear the engine: a batch file
+        is a script of commands (asserts, runs, ...) evaluated as if typed.
+        Returns the interpreter output.
+        """
+        self._ensure_idle()
+        response = self._send(f'(batch "{quote_clips_string(str(path))}")')
+        stripped = response.strip()
+        if stripped and stripped.splitlines()[-1].strip() == "FALSE":
+            lines = stripped.splitlines()[:-1]
+            raise EngineError("\n".join(lines).strip())
+        return response
 
     def reset(self) -> None:
-        """Reset the engine (asserts initial facts and sets the agenda)."""
+        """Reset the engine (asserts deffacts/initial facts and sets the agenda)."""
         self._ensure_idle()
-        try:
-            self._env.reset()
-        except clips.CLIPSError as exc:
-            raise EngineError(str(exc)) from exc
+        self._send_and_show("(reset)")
 
     def clear(self) -> None:
         """Remove all constructs and facts from the engine."""
         self._ensure_idle()
-        try:
-            self._env.clear()
-        except clips.CLIPSError as exc:
-            raise EngineError(str(exc)) from exc
+        self._send_and_show("(clear)")
 
     def clear_working_memory(self) -> tuple[int, int]:
         """Retract all facts and unmake all instances, keeping constructs.
@@ -289,72 +271,86 @@ class Engine(QObject):
         Returns ``(facts_removed, instances_removed)``.
         """
         self._ensure_idle()
-        facts_removed = 0
-        instances_removed = 0
+        fact_count = len(parse_facts(self._send("(facts)")))
+        instance_count = parse_instance_count(self._send("(instances)"))
+        for command in ("(retract *)", "(unmake-instance *)"):
+            response = self._send(command)
+            if _ERROR_MARKER.search(response):
+                self.error.emit(response)
+        return fact_count, instance_count
+
+    # -- agenda ------------------------------------------------------------
+
+    def run(self, limit: int | None = None) -> None:
+        """Start (or continue) firing the agenda on a worker thread."""
+        self._ensure_idle()
+        self._running = True
+        self.run_started.emit()
         try:
-            for fact in list(self._env.facts()):
-                fact.retract()
-                facts_removed += 1
-            for instance in list(self._env.instances()):
-                instance.unmake()
-                instances_removed += 1
-        except clips.CLIPSError as exc:
+            self._process.run(limit)
+        except ProcessError as exc:
+            self._running = False
             raise EngineError(str(exc)) from exc
-        return facts_removed, instances_removed
+
+    def pause(self) -> None:
+        """Ask the agenda run to stop (SIGINT to the interpreter)."""
+        self._process.interrupt()
+
+    def shutdown(self, timeout_ms: int = 5000) -> None:
+        self._process.shutdown(timeout_ms / 1000)
+        self._running = False
 
     # -- inspection and REPL ----------------------------------------------
 
     def facts(self) -> list[FactInfo]:
         """Snapshot the fact list for the fact browser."""
         self._ensure_idle()
-        return [
-            FactInfo(
-                index=fact.index,
-                template=fact.template.name,
-                content=str(fact),
-                implied=fact.template.implied,
-            )
-            for fact in self._env.facts()
-        ]
+        return parse_facts(self._send("(facts)"))
 
     def agenda(self) -> list[ActivationInfo]:
         """Snapshot the current agenda activations."""
         self._ensure_idle()
-        return [
-            ActivationInfo(rule=str(activation.name), salience=activation.salience)
-            for activation in self._env.activations()
-        ]
+        return parse_agenda(self._send("(agenda)"))
 
     def retract_fact(self, index: int) -> None:
         """Retract the fact with the given index."""
         self._ensure_idle()
-        for fact in self._env.facts():
-            if fact.index == index:
-                fact.retract()
-                return
-        raise EngineError(
-            self.tr("Fact %1 no longer exists.").replace("%1", str(index))
-        )
+        response = self._send(f"(retract {index})")
+        if _ERROR_MARKER.search(response):
+            raise EngineError(response.strip())
 
     def eval_text(self, text: str) -> str:
-        """Evaluate a CLIPS expression and return a printable result."""
+        """Evaluate a CLIPS expression and return its printed output."""
+        self._ensure_idle()
+        response = self._send(text)
+        if _ERROR_MARKER.search(response):
+            raise EngineError(response.strip())
+        return response.rstrip("\n")
+
+    def eval_text_async(self, text: str) -> None:
+        """Evaluate without blocking the GUI; the result arrives as a signal.
+
+        Uses the interactive protocol, so the command may request stdin
+        through :attr:`input_requested` and receive it via :meth:`provide_input`.
+        The outcome is delivered with :attr:`console_command_finished`.
+        """
         self._ensure_idle()
         try:
-            value = self._env.eval(text)
-        except clips.CLIPSError as exc:
+            self._process.send_async(text)
+        except ProcessError as exc:
             raise EngineError(str(exc)) from exc
-        return "" if value is None else str(value)
+
+    def provide_input(self, text: str) -> None:
+        """Send a stdin line to the interpreter (for ``(readline)`` / ``(read)``)."""
+        self._process.provide_input(text)
 
     def rule_names(self) -> list[str]:
         """Names of the rules currently defined in the engine."""
         self._ensure_idle()
-        return [str(rule.name) for rule in self._env.rules()]
+        return parse_rule_names(self._send("(list-defrules)"))
 
     def set_watch(self, kind: str, enabled: bool) -> None:
         """Enable or disable ``(watch <kind>)`` for a CLIPS item type."""
         self._ensure_idle()
         command = "watch" if enabled else "unwatch"
-        try:
-            self._env.eval(f"({command} {kind})")
-        except clips.CLIPSError as exc:
-            raise EngineError(str(exc)) from exc
+        self._send_and_show(f"({command} {kind})")
