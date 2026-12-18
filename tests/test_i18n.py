@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from importlib.resources import files
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -116,7 +117,15 @@ class LanguageSettingTest(unittest.TestCase):
     def test_resolve_language(self) -> None:
         self.assertEqual(resolve_language("es"), "es")
         self.assertEqual(resolve_language("en"), "en")
-        self.assertEqual(len(resolve_language(SYSTEM)), 2)
+        for locale, expected in (("es_ES", "es"), ("ca_ES", "ca"), ("C", "C")):
+            with self.subTest(locale=locale), patch("clips_gui.i18n.QLocale") as qlocale:
+                qlocale.system.return_value.name.return_value = locale
+                self.assertEqual(resolve_language(SYSTEM), expected)
+
+    def test_system_c_locale_needs_no_translator(self) -> None:
+        with patch("clips_gui.i18n.QLocale") as qlocale:
+            qlocale.system.return_value.name.return_value = "C"
+            self.assertEqual(install_translators(QApplication.instance(), SYSTEM), [])
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ def set_language(settings: QSettings, language: str) -> None:
 
 
 def resolve_language(language: str) -> str:
-    """Map the setting to a two-letter code, following the OS locale if needed."""
+    """Map the setting to a language code, following the OS locale if needed."""
     if language != SYSTEM:
         return language
     return QLocale.system().name().split("_")[0]
