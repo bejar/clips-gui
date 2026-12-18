@@ -143,12 +143,12 @@ class CliConsoleTest(unittest.TestCase):
         inputs: list[str] = []
         self.console.inputProvided.connect(inputs.append)
         self.console.begin_stdin()
-        self.assertEqual(self.lines()[-1], "[stdin] ")
+        self.assertEqual(self.lines()[-1], "> ")
         self.type_text("hello")
         self.press(Qt.Key.Key_Return)
         self.assertEqual(inputs, ["hello"])
-        self.assertEqual(self.lines()[-2], "[stdin] hello")
-        self.assertEqual(self.lines()[-1], "[stdin] ")
+        self.assertEqual(self.lines()[-2], "> hello")
+        self.assertEqual(self.lines()[-1], "> ")
         self.assertFalse(self.console._input_enabled)
 
     def test_stdin_mode_accepts_empty_line(self) -> None:

@@ -209,9 +209,8 @@ class Engine(QObject):
     # -- database commands -------------------------------------------------
 
     def load_text(self, text: str) -> None:
-        """Clear the engine and load constructs from an editor buffer."""
+        """Load constructs from an editor buffer, keeping the current ones."""
         self._ensure_idle()
-        self.clear()
         fd, path = tempfile.mkstemp(prefix="clips-gui-", suffix=".clp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -221,9 +220,12 @@ class Engine(QObject):
             os.unlink(path)
 
     def load_file(self, path: Path) -> None:
-        """Clear the engine and load constructs from a CLIPS file on disk."""
+        """Load constructs from a CLIPS file on disk, keeping the current ones.
+
+        A program can be loaded as several consecutive files; use
+        :meth:`clear` to start from scratch.
+        """
         self._ensure_idle()
-        self.clear()
         self._load_path(str(path), display_path=str(path))
 
     def _load_path(self, path: str, display_path: str) -> None:
@@ -243,8 +245,8 @@ class Engine(QObject):
     def batch_load_file(self, path: Path) -> str:
         """Execute the commands in a CLIPS batch file in the current session.
 
-        Unlike :meth:`load_file` this does not clear the engine: a batch file
-        is a script of commands (asserts, runs, ...) evaluated as if typed.
+        A batch file is a script of commands (asserts, runs, ...) evaluated as
+        if typed; the current constructs and facts are kept.
         Returns the interpreter output.
         """
         self._ensure_idle()

@@ -44,8 +44,10 @@ clips-gui
 - New / Open (multiple files at once) / Save / Save As / Close Tab for `.clp`
   files; reopening a file focuses its existing tab
 - Session restore: the tabs from the previous session reopen on launch
-- Load the current tab's buffer or a file from disk into the CLIPS interpreter,
-  or run a batch file in the current session (CLIPS > Batch Load File...)
+- Load the current tab's buffer or a file from disk into the CLIPS interpreter;
+  loads add to the current session (constructs and facts are kept, so a program
+  can span several files) - use Clear Engine to start fresh; batch files run in
+  the current session too (CLIPS > Batch Load File...)
 - Run the agenda on a worker thread (GUI stays responsive) with Pause/Resume
   and single-step execution
 - Source-level stepper: Step, breakpoint stops and Pause highlight the active
@@ -54,7 +56,7 @@ clips-gui
   refreshed automatically after runs
 - Integrated CLIPS-style console: inline `CLIPS>` prompt with command history,
   engine output interleaved like the CLI interpreter; a `(readline)` / `(read)`
-  call in a command, batch file or rule switches the prompt to `[stdin]` so the
+  call in a command, batch file or rule switches the prompt to `>` so the
   next line typed is fed to the interpreter; the transcript can be saved to a
   text file (Edit > Save Output...) and the font size is adjustable from its
   context menu (Ctrl+wheel)

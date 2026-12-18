@@ -198,7 +198,20 @@ class EngineTest(unittest.TestCase):
             other = Path(tmp) / "other.clp"
             other.write_text("(defrule r2 (c) =>)\n", encoding="utf-8")
             self.engine.load_file(other)
-            self.assertEqual(self.engine.rule_names(), ["r2"])
+            # Loading adds to the session: a program can span several files.
+            self.assertEqual(self.engine.rule_names(), ["r1", "r2"])
+
+    def test_load_keeps_working_memory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "first.clp"
+            first.write_text("(defrule r1 (a) =>)\n", encoding="utf-8")
+            self.engine.load_file(first)
+            self.engine.eval_text("(assert (kept))")
+            second = Path(tmp) / "second.clp"
+            second.write_text("(defrule r2 (b) =>)\n", encoding="utf-8")
+            self.engine.load_file(second)
+            self.assertIn("(kept)", [fact.content for fact in self.engine.facts()])
+            self.assertEqual(self.engine.rule_names(), ["r1", "r2"])
 
     def test_load_file_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -15,6 +15,7 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from clips_gui import __version__
 from clips_gui.engine import Engine
 from clips_gui.main_window import MainWindow
 
@@ -96,7 +97,7 @@ class SaveOutputTest(unittest.TestCase):
     def test_readline_in_console(self) -> None:
         self.window._repl_submit("(readline)")
         self._wait_for(lambda: self.window._console._stdin_mode)
-        self.assertEqual(self.window._console._prompt_prefix, "[stdin] ")
+        self.assertEqual(self.window._console._prompt_prefix, "> ")
         QTest.keyClicks(self.window._console, "hello")
         QTest.keyClick(self.window._console, Qt.Key.Key_Return)
         self._wait_for(lambda: not self.window._console_pending)
@@ -116,6 +117,9 @@ class SaveOutputTest(unittest.TestCase):
         action = self.window._save_output_action
         self.assertIsNotNone(action)
         self.assertIn(action, self.window.menuBar().actions()[1].menu().actions())
+
+    def test_window_title_includes_version(self) -> None:
+        self.assertIn(f"CLIPS GUI {__version__}", self.window.windowTitle())
 
 
 if __name__ == "__main__":

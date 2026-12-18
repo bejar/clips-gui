@@ -18,7 +18,7 @@ from .highlighter import is_dark_palette
 
 _MAX_BLOCKS = 10_000
 PROMPT = "CLIPS> "
-STDIN_PROMPT = "[stdin] "
+STDIN_PROMPT = "> "
 
 FONT_SIZE_KEY = "ui/console-font-size"
 MIN_FONT_SIZE = 6

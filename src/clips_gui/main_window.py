@@ -507,7 +507,7 @@ class MainWindow(QMainWindow):
     def _update_title(self) -> None:
         document = self._tabs.current_document()
         name = document.name if document is not None else self.tr("untitled.clp")
-        self.setWindowTitle(f"{name}[*] - CLIPS GUI")
+        self.setWindowTitle(f"{name}[*] - CLIPS GUI {__version__}")
         self.setWindowModified(document.is_modified if document is not None else False)
 
     def _on_current_document_changed(self) -> None:

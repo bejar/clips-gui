@@ -300,6 +300,8 @@ class ClipsProcess(QObject):
         buffer = ""
         fd = self._child.fileno()
         hold = max(len(token), len(PROMPT)) + 4
+        seen_token = False
+        head_text = ""
         while True:
             readable, _, _ = select.select([fd], [], [], _POLL_SECONDS)
             if not readable:
@@ -308,12 +310,17 @@ class ClipsProcess(QObject):
             if not data:
                 raise ProcessError("The CLIPS interpreter exited unexpectedly.")
             buffer += data.decode("utf-8", errors="replace")
-            if token in buffer:
-                head, _, _remainder = buffer.partition(token)
+            if not seen_token and token in buffer:
+                head_text, _, buffer = buffer.partition(token)
+                seen_token = True
                 if stream:
-                    self._emit_stream(head)
+                    self._emit_stream(head_text)
                     return ""
-                return self._clean(head)
+            if seen_token and PROMPT in buffer:
+                # Consume the prompt as well: leftover prompt text would
+                # otherwise be mistaken for command completion by the next
+                # interactive read.
+                return self._clean(head_text)
             if stream and len(buffer) > hold:
                 chunk, buffer = buffer[:-hold], buffer[-hold:]
                 self._emit_stream(chunk)
