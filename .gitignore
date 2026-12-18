@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 .venv/
 .pyinstaller/
+.appimage/
 build/
 dist/
 *.egg-info/

@@ -87,6 +87,19 @@ copies the bundle to `~/.local/share/clips-gui/`, symlinks the launcher into
 `~/.local/bin/` and registers "CLIPS GUI" in the application menu. The bundle in
 `dist/clips-gui/` is self-contained (PySide6 makes it ~240 MB).
 
+### Portable AppImage
+
+For a single-file, no-install build:
+
+```bash
+scripts/build.sh
+scripts/build_appimage.sh
+```
+
+This produces `dist/CLIPS-GUI-x86_64.AppImage` (~93 MB), which runs by
+double-clicking or `./CLIPS-GUI-x86_64.AppImage`. The first run of the script
+downloads `appimagetool` into `.appimage/tools/`.
+
 ## Versioning
 
 The version is single-sourced from `clips_gui.__version__` (in
@@ -118,10 +131,6 @@ python -m twine upload dist/clips_gui-*
 ```
 
 Credentials come from `~/.pypirc` or `TWINE_USERNAME` / `TWINE_PASSWORD`.
-
-## Roadmap
-
-- Portable AppImage bundle
 
 ## Layout
 
