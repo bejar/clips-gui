@@ -106,6 +106,111 @@ _DARK_COLORS = {
     "constant": "#4fc1ff",
 }
 
+# Subtle backgrounds marking whole constructs (readability first).
+_LIGHT_BACKGROUNDS = {
+    "defrule": "#eef3fc",
+    "deffunction": "#eef8ee",
+    "defclass": "#fdf0f4",
+    "definstances": "#fdf6e3",
+    "defmodule": "#f3eefc",
+}
+_DARK_BACKGROUNDS = {
+    "defrule": "#26313f",
+    "deffunction": "#26332a",
+    "defclass": "#352a31",
+    "definstances": "#353024",
+    "defmodule": "#2f2a3a",
+}
+_TINTED_CONSTRUCTS = tuple(_LIGHT_BACKGROUNDS)
+
+
+def _skip_string(text: str, start: int) -> int:
+    """Index just past the string literal that starts at ``start``."""
+    index = start + 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == '"':
+            return index + 1
+        index += 1
+    return len(text)
+
+
+def _matching_paren(text: str, start: int) -> int | None:
+    """Index just past the parenthesis closing the one at ``start``.
+
+    Strings and ``;`` comments are ignored.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    in_comment = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_comment:
+            if char == "\n":
+                in_comment = False
+            continue
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == ";":
+            in_comment = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return None
+
+
+def _construct_at(text: str, index: int) -> str | None:
+    for keyword in _TINTED_CONSTRUCTS:
+        prefix = "(" + keyword
+        if not text.startswith(prefix, index):
+            continue
+        after = index + len(prefix)
+        if after >= len(text) or text[after].isspace():
+            return keyword
+    return None
+
+
+def construct_spans(text: str) -> list[tuple[int, int, str]]:
+    """Character spans of ``defrule`` / ``deffunction`` constructs.
+
+    Returns ``(start, end, kind)`` with ``end`` just past the closing
+    parenthesis. Matches inside strings and comments are ignored.
+    """
+    spans: list[tuple[int, int, str]] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            index = _skip_string(text, index)
+            continue
+        if char == ";":
+            newline = text.find("\n", index)
+            index = len(text) if newline < 0 else newline + 1
+            continue
+        kind = _construct_at(text, index) if char == "(" else None
+        if kind is not None:
+            end = _matching_paren(text, index) or len(text)
+            spans.append((index, end, kind))
+            index = end
+            continue
+        index += 1
+    return spans
+
 
 def is_dark_palette(palette: QPalette) -> bool:
     """Return ``True`` when the palette is a dark colour scheme."""
@@ -135,7 +240,15 @@ class ClipsHighlighter(QSyntaxHighlighter):
         super().__init__(document)
         self._dark = dark
         self._rules: list[tuple[QRegularExpression, QTextCharFormat]] = []
+        self._spans: list[tuple[int, int, str]] | None = None
+        self._spans_length = -1
+        # revision() is not reliable here: Qt may highlight while a document
+        # change is still being applied, so invalidate on every change instead.
+        document.contentsChange.connect(self._invalidate_spans)
         self._rebuild_rules()
+
+    def _invalidate_spans(self, *_args) -> None:
+        self._spans = None
 
     @property
     def is_dark(self) -> bool:
@@ -168,9 +281,37 @@ class ClipsHighlighter(QSyntaxHighlighter):
             (QRegularExpression(r";.*"), fmt("comment", italic=True)),
         ]
 
+    def _current_spans(self) -> list[tuple[int, int, str]]:
+        """Construct spans, recomputed only when the document changed."""
+        text = self.document().toPlainText()
+        if self._spans is None or len(text) != self._spans_length:
+            self._spans = construct_spans(text)
+            self._spans_length = len(text)
+        return self._spans
+
     def highlightBlock(self, text: str) -> None:  # noqa: N802 (Qt override)
+        block_start = self.currentBlock().position()
+        block_end = block_start + len(text)
+        backgrounds = _DARK_BACKGROUNDS if self._dark else _LIGHT_BACKGROUNDS
+        active = [
+            (max(start, block_start), min(end, block_end), kind)
+            for start, end, kind in self._current_spans()
+            if start < block_end and end > block_start
+        ]
+        for start, end, kind in active:
+            if end <= start:
+                continue
+            tint = QTextCharFormat()
+            tint.setBackground(QColor(backgrounds[kind]))
+            self.setFormat(start - block_start, end - start, tint)
         for pattern, text_format in self._rules:
             iterator = pattern.globalMatch(text)
             while iterator.hasNext():
                 match = iterator.next()
+                text_format = QTextCharFormat(text_format)
+                position = block_start + match.capturedStart()
+                for start, end, kind in active:
+                    if start <= position < end:
+                        text_format.setBackground(QColor(backgrounds[kind]))
+                        break
                 self.setFormat(match.capturedStart(), match.capturedLength(), text_format)
