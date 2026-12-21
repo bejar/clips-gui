@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QRect, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QPainter,
     QPalette,
     QTextCursor,
+    QTextDocument,
     QTextFormat,
 )
 from PySide6.QtWidgets import QPlainTextEdit, QTextEdit, QWidget
@@ -59,6 +60,16 @@ class CodeEditor(QPlainTextEdit):
         self.highlighter = ClipsHighlighter(self.document(), is_dark_palette(self.palette()))
         self._update_line_number_area_width()
         self._highlight_current_line()
+
+    def set_dark(self, dark: bool) -> None:
+        """Apply the dark or light color scheme."""
+        self.highlighter.set_dark(dark)
+        self._update_extra_selections()
+
+    def changeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange:
+            self.set_dark(is_dark_palette(self.palette()))
 
     # -- line number gutter ------------------------------------------------
 
@@ -308,6 +319,85 @@ class CodeEditor(QPlainTextEdit):
 
     def _unmatched_paren_color(self) -> QColor:
         return QColor("#ff6b6b") if is_dark_palette(self.palette()) else QColor("#b00020")
+
+    # -- search and replace ------------------------------------------------
+
+    @staticmethod
+    def _find_flags(case_sensitive: bool, backward: bool) -> QTextDocument.FindFlag:
+        flags = QTextDocument.FindFlag(0)
+        if case_sensitive:
+            flags |= QTextDocument.FindFlag.FindCaseSensitively
+        if backward:
+            flags |= QTextDocument.FindFlag.FindBackward
+        return flags
+
+    @staticmethod
+    def _text_matches(selected: str, text: str, case_sensitive: bool) -> bool:
+        if case_sensitive:
+            return selected == text
+        return selected.casefold() == text.casefold()
+
+    def find_next(
+        self, text: str, *, case_sensitive: bool = True, backward: bool = False
+    ) -> bool:
+        """Select the next occurrence of ``text``, wrapping around the document."""
+        if not text:
+            return False
+        flags = self._find_flags(case_sensitive, backward)
+        if self.find(text, flags):
+            return True
+        cursor = self.textCursor()
+        cursor.movePosition(
+            QTextCursor.MoveOperation.End
+            if backward
+            else QTextCursor.MoveOperation.Start
+        )
+        self.setTextCursor(cursor)
+        return self.find(text, flags)
+
+    def replace_current(
+        self, text: str, replacement: str, *, case_sensitive: bool = True
+    ) -> bool:
+        """Replace the selection when it matches ``text``, then find the next one.
+
+        Returns whether a replacement was made.
+        """
+        cursor = self.textCursor()
+        selected = cursor.selectedText().replace("\u2029", "\n")
+        replaced = bool(selected) and self._text_matches(selected, text, case_sensitive)
+        if replaced:
+            cursor.insertText(replacement)
+            self.setTextCursor(cursor)
+        self.find_next(text, case_sensitive=case_sensitive)
+        return replaced
+
+    def replace_all(
+        self, text: str, replacement: str, *, case_sensitive: bool = True
+    ) -> int:
+        """Replace every occurrence of ``text``; returns how many were replaced."""
+        if not text:
+            return 0
+        flags = self._find_flags(case_sensitive, backward=False)
+        matches: list[tuple[int, int]] = []
+        cursor = QTextCursor(self.document())
+        while True:
+            found = self.document().find(text, cursor, flags)
+            if found.isNull():
+                break
+            matches.append((found.selectionStart(), found.selectionEnd()))
+            cursor = found
+        if not matches:
+            return 0
+        edit = self.textCursor()
+        edit.beginEditBlock()
+        # Apply from the end so earlier match positions stay valid.
+        for start, end in reversed(matches):
+            edit.setPosition(start)
+            edit.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            edit.insertText(replacement)
+        edit.endEditBlock()
+        self.setTextCursor(edit)
+        return len(matches)
 
     # -- navigation --------------------------------------------------------
 

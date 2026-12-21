@@ -111,6 +111,67 @@ class CodeEditorTest(unittest.TestCase):
         # current line + the unmatched parenthesis
         self.assertEqual(len(self.editor.extraSelections()), 2)
 
+    # -- search and replace ------------------------------------------------
+
+    def test_find_next_wraps(self) -> None:
+        self.editor.setPlainText("one two one")
+        self._place_cursor(0)
+        self.assertTrue(self.editor.find_next("one"))
+        first = self.editor.textCursor().selectionStart()
+        self.assertTrue(self.editor.find_next("one"))
+        second = self.editor.textCursor().selectionStart()
+        self.assertGreater(second, first)
+        # Wraps around to the first match.
+        self.assertTrue(self.editor.find_next("one"))
+        self.assertEqual(self.editor.textCursor().selectionStart(), first)
+
+    def test_find_next_case_sensitivity(self) -> None:
+        self.editor.setPlainText("Foo foo")
+        self._place_cursor(0)
+        self.assertTrue(self.editor.find_next("foo", case_sensitive=True))
+        self.assertEqual(self.editor.textCursor().selectionStart(), 4)
+        self._place_cursor(0)
+        self.assertTrue(self.editor.find_next("foo", case_sensitive=False))
+        self.assertEqual(self.editor.textCursor().selectionStart(), 0)
+
+    def test_find_next_backward(self) -> None:
+        self.editor.setPlainText("x x x")
+        self._place_cursor(5)
+        self.assertTrue(self.editor.find_next("x", backward=True))
+        self.assertEqual(self.editor.textCursor().selectionStart(), 4)
+
+    def test_replace_current(self) -> None:
+        self.editor.setPlainText("a b a")
+        self._place_cursor(0)
+        self.assertTrue(self.editor.find_next("a"))
+        self.assertTrue(self.editor.replace_current("a", "c"))
+        self.assertEqual(self.editor.toPlainText(), "c b a")
+        # The next match is already selected.
+        self.assertEqual(self.editor.textCursor().selectionStart(), 4)
+
+    def test_replace_current_without_selection_only_finds(self) -> None:
+        self.editor.setPlainText("a b a")
+        self._place_cursor(0)
+        self.assertFalse(self.editor.replace_current("a", "c"))
+        self.assertEqual(self.editor.toPlainText(), "a b a")
+        self.assertEqual(self.editor.textCursor().selectionStart(), 0)
+
+    def test_replace_all(self) -> None:
+        self.editor.setPlainText("a b a\nA")
+        self.assertEqual(self.editor.replace_all("a", "c", case_sensitive=False), 3)
+        self.assertEqual(self.editor.toPlainText(), "c b c\nc")
+
+    def test_replace_all_is_one_undo_step(self) -> None:
+        self.editor.setPlainText("a a a")
+        self.assertEqual(self.editor.replace_all("a", "b"), 3)
+        self.editor.undo()
+        self.assertEqual(self.editor.toPlainText(), "a a a")
+
+    def test_replace_all_growing_text_terminates(self) -> None:
+        self.editor.setPlainText("a a")
+        self.assertEqual(self.editor.replace_all("a", "aa"), 2)
+        self.assertEqual(self.editor.toPlainText(), "aa aa")
+
 
 if __name__ == "__main__":
     unittest.main()

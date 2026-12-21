@@ -63,8 +63,13 @@ class SaveOutputTest(unittest.TestCase):
         self._wait_for_run()
         self.assertIn("CLIPS> (run)", self.window._console.toPlainText())
 
+    def test_no_untitled_tab_without_files(self) -> None:
+        self.assertEqual(self.window._tabs.count(), 0)
+        self.assertEqual(self.window.windowTitle(), f"CLIPS GUI {__version__}")
+
     @unittest.skipUnless(CLIPS, "CLIPS interpreter not installed")
     def test_step_echoes_command(self) -> None:
+        self.window._new_file()
         editor = self.window._tabs.current_editor()
         editor.setPlainText("(defrule r1 (a) =>)")
         self.window._load_into_clips()
@@ -120,6 +125,64 @@ class SaveOutputTest(unittest.TestCase):
 
     def test_window_title_includes_version(self) -> None:
         self.assertIn(f"CLIPS GUI {__version__}", self.window.windowTitle())
+
+    def test_find_replace_in_edit_menu(self) -> None:
+        edit_menu = self.window.menuBar().actions()[1].menu()
+        self.assertIn(self.window._find_action, edit_menu.actions())
+        self.assertIn(self.window._replace_action, edit_menu.actions())
+
+    def test_find_dialog_searches_current_editor(self) -> None:
+        self.window._new_file()
+        editor = self.window._tabs.current_editor()
+        editor.setPlainText("alpha beta alpha")
+        self.window._show_find()
+        dialog = self.window._find_dialog
+        dialog._find_edit.setText("beta")
+        dialog._find(backward=False)
+        self.assertEqual(editor.textCursor().selectedText(), "beta")
+
+    def test_replace_all_through_dialog(self) -> None:
+        self.window._new_file()
+        editor = self.window._tabs.current_editor()
+        editor.setPlainText("a a")
+        self.window._show_replace()
+        dialog = self.window._find_dialog
+        dialog._find_edit.setText("a")
+        dialog._replace_edit.setText("b")
+        dialog._replace_all()
+        self.assertEqual(editor.toPlainText(), "b b")
+
+    # -- window state and last directory -----------------------------------
+
+    def _new_window(self) -> MainWindow:
+        engine = Engine()
+        self.addCleanup(engine.shutdown)
+        return MainWindow(engine, settings=self.settings)
+
+    def test_window_geometry_round_trip(self) -> None:
+        self.window.resize(640, 480)
+        self.window.move(100, 80)
+        self.window._save_window_state()
+        other = self._new_window()
+        self.assertEqual((other.width(), other.height()), (640, 480))
+        self.assertEqual((other.x(), other.y()), (100, 80))
+
+    def test_last_directory_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.window._remember_directory(str(Path(tmp) / "rules.clp"))
+            self.assertEqual(self.window._start_directory(), tmp)
+            other = self._new_window()
+            self.assertEqual(other._start_directory(), tmp)
+
+    def test_start_directory_falls_back_to_current_document(self) -> None:
+        self.window._new_file()
+        document = self.window._tabs.current_document()
+        document.set_path(self.tmp / "rules.clp")
+        self.assertEqual(self.window._start_directory(), str(self.tmp))
+
+    def test_start_directory_ignores_missing_directory(self) -> None:
+        self.settings.setValue("files/last-directory", "/nonexistent/nowhere")
+        self.assertEqual(self.window._start_directory(), "")
 
 
 if __name__ == "__main__":

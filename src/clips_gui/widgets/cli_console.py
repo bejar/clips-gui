@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSettings, Qt, Signal
+from PySide6.QtCore import QEvent, QSettings, Qt, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -121,6 +121,15 @@ class CliConsole(QPlainTextEdit):
         self._zoom_in_action.setEnabled(self._font_size < MAX_FONT_SIZE)
         self._zoom_out_action.setEnabled(self._font_size > MIN_FONT_SIZE)
         self._zoom_reset_action.setEnabled(self._font_size != self._default_font_size)
+
+    def set_dark(self, dark: bool) -> None:
+        """Remember the color scheme used for error output."""
+        self._dark = dark
+
+    def changeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange:
+            self.set_dark(is_dark_palette(self.palette()))
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802 (Qt override)
         menu = self.createStandardContextMenu()

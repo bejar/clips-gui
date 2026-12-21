@@ -52,19 +52,18 @@ class EditorTabsTest(unittest.TestCase):
             self.assertIs(self.tabs.find_by_path(path), document)
             self.assertIs(self.tabs.find_by_path(Path(tmp) / "." / "rules.clp"), document)
 
-    def test_remove_last_tab_keeps_one(self) -> None:
+    def test_remove_last_tab_leaves_none(self) -> None:
         self.tabs.add_document()
         self.tabs.remove_document(0)
-        self.assertEqual(self.tabs.count(), 1)
-        current = self.tabs.current_document()
-        self.assertIsNotNone(current)
-        self.assertFalse(current.is_modified)
+        self.assertEqual(self.tabs.count(), 0)
+        self.assertIsNone(self.tabs.current_document())
+        self.assertIsNone(self.tabs.current_editor())
 
     def test_clear_documents(self) -> None:
         self.tabs.add_document()
         self.tabs.add_document()
         self.tabs.clear_documents()
-        self.assertEqual(self.tabs.count(), 1)
+        self.assertEqual(self.tabs.count(), 0)
 
     def test_documents_follow_tab_order(self) -> None:
         first = self.tabs.add_document()

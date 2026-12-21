@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QDockWidget,
     QFileDialog,
@@ -25,12 +26,18 @@ from .clips_process import find_clips_binary
 from .document import EditorDocument
 from .engine import Engine, EngineError, has_error_marker, quote_clips_string
 from .i18n import get_language, set_language, tr_args, trn
-from .session import load_session, save_session
+from .session import SessionTab, load_session, save_session
+from .theme import DARK, LIGHT, apply_theme, get_theme, set_theme
 from .widgets.agenda_view import AgendaView
 from .widgets.cli_console import CliConsole
 from .widgets.editor_tabs import EditorTabs
 from .widgets.facts_view import FactsView
+from .widgets.find_replace_dialog import FindReplaceDialog
 from .widgets.settings_dialog import SettingsDialog
+
+_WINDOW_GEOMETRY_KEY = "window/geometry"
+_LAST_DIRECTORY_KEY = "files/last-directory"
+
 
 class MainWindow(QMainWindow):
     def __init__(self, engine: Engine, settings: QSettings | None = None, parent=None) -> None:
@@ -41,6 +48,7 @@ class MainWindow(QMainWindow):
         self._last_rule: str | None = None
         self._console_pending = False
         self._pending_batch_name: str | None = None
+        self._find_dialog: FindReplaceDialog | None = None
 
         self._tabs = EditorTabs(self)
         self.setCentralWidget(self._tabs)
@@ -116,7 +124,7 @@ class MainWindow(QMainWindow):
         )
         self.refresh_views()
         self._update_title()
-        self.resize(1000, 720)
+        self._restore_window_state()
 
     # -- actions -----------------------------------------------------------
 
@@ -184,6 +192,16 @@ class MainWindow(QMainWindow):
         )
         self._paste_action = self._action(
             self.tr("&Paste"), self._paste, QKeySequence(QKeySequence.StandardKey.Paste)
+        )
+        self._find_action = self._action(
+            self.tr("&Find..."),
+            self._show_find,
+            QKeySequence(QKeySequence.StandardKey.Find),
+        )
+        self._replace_action = self._action(
+            self.tr("&Replace..."),
+            self._show_replace,
+            QKeySequence(QKeySequence.StandardKey.Replace),
         )
         self._select_all_action = self._action(
             self.tr("Select &All"),
@@ -316,6 +334,9 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(self._copy_action)
         edit_menu.addAction(self._paste_action)
         edit_menu.addSeparator()
+        edit_menu.addAction(self._find_action)
+        edit_menu.addAction(self._replace_action)
+        edit_menu.addSeparator()
         edit_menu.addAction(self._select_all_action)
         edit_menu.addSeparator()
         edit_menu.addAction(self._save_output_action)
@@ -375,6 +396,22 @@ class MainWindow(QMainWindow):
             self._language_group.addAction(language_action)
             language_menu.addAction(language_action)
 
+        theme_menu = view_menu.addMenu(self.tr("&Theme"))
+        self._theme_group = QActionGroup(self)
+        current_theme = get_theme(self._settings)
+        for theme, label in (
+            (LIGHT, self.tr("&Light Mode")),
+            (DARK, self.tr("&Dark Mode")),
+        ):
+            theme_action = QAction(label, self)
+            theme_action.setCheckable(True)
+            theme_action.setChecked(theme == current_theme)
+            theme_action.triggered.connect(
+                lambda _checked=False, selected=theme: self._change_theme(selected)
+            )
+            self._theme_group.addAction(theme_action)
+            theme_menu.addAction(theme_action)
+
         help_menu = self.menuBar().addMenu(self.tr("&Help"))
         about_action = self._action(self.tr("&About CLIPS GUI"), self._show_about)
         help_menu.addAction(about_action)
@@ -403,14 +440,11 @@ class MainWindow(QMainWindow):
         self._tabs.add_document()
 
     def _open_file(self) -> None:
-        start_dir = ""
-        current = self._tabs.current_document()
-        if current is not None and current.path is not None:
-            start_dir = str(current.path.parent)
         file_names, _ = QFileDialog.getOpenFileNames(
-            self, self.tr("Open CLIPS files"), start_dir, self._file_filter()
+            self, self.tr("Open CLIPS files"), self._start_directory(), self._file_filter()
         )
         for file_name in file_names:
+            self._remember_directory(file_name)
             self._open_path(Path(file_name))
 
     def _open_path(self, path: Path) -> None:
@@ -502,13 +536,27 @@ class MainWindow(QMainWindow):
         set_language(self._settings, code)
         self.statusBar().showMessage(self.tr("Restart to apply the language change"), 8000)
 
+    def _change_theme(self, theme: str) -> None:
+        set_theme(self._settings, theme)
+        app = QApplication.instance()
+        if app is None:
+            return
+        apply_theme(app, theme)
+        dark = theme == DARK
+        self._console.set_dark(dark)
+        for document in self._tabs.documents():
+            document.editor.set_dark(dark)
+
     # -- file state --------------------------------------------------------
 
     def _update_title(self) -> None:
         document = self._tabs.current_document()
-        name = document.name if document is not None else self.tr("untitled.clp")
-        self.setWindowTitle(f"{name}[*] - CLIPS GUI {__version__}")
-        self.setWindowModified(document.is_modified if document is not None else False)
+        if document is not None:
+            self.setWindowTitle(f"{document.name}[*] - CLIPS GUI {__version__}")
+            self.setWindowModified(document.is_modified)
+        else:
+            self.setWindowTitle(f"CLIPS GUI {__version__}")
+            self.setWindowModified(False)
 
     def _on_current_document_changed(self) -> None:
         self._clear_rule_highlights()
@@ -536,38 +584,88 @@ class MainWindow(QMainWindow):
 
     def _restore_session(self) -> int:
         """Reopen the tabs saved by the previous session; return how many."""
-        paths, current_path = load_session(self._settings)
+        entries, current_index = load_session(self._settings)
         restored = 0
-        current_index = -1
-        for raw_path in paths:
-            path = Path(raw_path)
-            if not path.is_file() or self._tabs.find_by_path(path) is not None:
+        restored_current: EditorDocument | None = None
+        for index, entry in enumerate(entries):
+            document = self._restore_tab(entry)
+            if document is None:
                 continue
-            try:
-                text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            document = self._tabs.add_document(text, path)
+            cursor = document.editor.textCursor()
+            cursor.setPosition(min(entry.cursor, len(document.editor.toPlainText())))
+            document.editor.setTextCursor(cursor)
             restored += 1
-            if current_path is not None and str(path) == current_path:
-                current_index = self._tabs.index_of(document)
-        if self._tabs.count() == 0:
-            self._tabs.add_document()
-        elif current_index >= 0:
-            self._tabs.setCurrentIndex(current_index)
+            if index == current_index:
+                restored_current = document
+        if restored_current is not None:
+            self._tabs.setCurrentIndex(self._tabs.index_of(restored_current))
         return restored
 
-    def _save_session(self) -> None:
-        paths = [
-            str(document.path)
-            for document in self._tabs.documents()
-            if document.path is not None
-        ]
+    def _restore_tab(self, entry: SessionTab) -> EditorDocument | None:
+        """Recreate one saved tab, preferring the saved buffer text."""
+        if entry.path is None:
+            document = self._tabs.add_document(entry.text)
+            if entry.text:
+                document.editor.document().setModified(True)
+            return document
+        path = Path(entry.path)
+        if self._tabs.find_by_path(path) is not None:
+            return None
+        try:
+            disk_text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            if not entry.text:
+                return None
+            # The file is gone: keep the buffer as an untitled tab.
+            document = self._tabs.add_document(entry.text)
+            document.editor.document().setModified(True)
+            return document
+        if entry.modified and entry.text:
+            document = self._tabs.add_document(entry.text, path)
+            document.editor.document().setModified(True)
+            return document
+        return self._tabs.add_document(disk_text, path)
+
+    def _restore_window_state(self) -> None:
+        """Restore the window geometry from the previous session."""
+        geometry = self._settings.value(_WINDOW_GEOMETRY_KEY)
+        if geometry is None or not self.restoreGeometry(geometry):
+            self.resize(1000, 720)
+
+    def _save_window_state(self) -> None:
+        self._settings.setValue(_WINDOW_GEOMETRY_KEY, self.saveGeometry())
+
+    def _start_directory(self) -> str:
+        """Initial directory for file-loading dialogs."""
+        stored = self._settings.value(_LAST_DIRECTORY_KEY)
+        if stored and Path(str(stored)).is_dir():
+            return str(stored)
         current = self._tabs.current_document()
-        current_path = (
-            str(current.path) if current is not None and current.path is not None else None
-        )
-        save_session(self._settings, paths, current_path)
+        if current is not None and current.path is not None:
+            return str(current.path.parent)
+        return ""
+
+    def _remember_directory(self, file_name: str) -> None:
+        if file_name:
+            self._settings.setValue(_LAST_DIRECTORY_KEY, str(Path(file_name).parent))
+
+    def _save_session(self) -> None:
+        tabs = []
+        for document in self._tabs.documents():
+            path = str(document.path) if document.path is not None else None
+            modified = document.is_modified
+            # Unmodified file tabs are reloaded from disk; only buffers that
+            # differ from their file (or have no file) need their text stored.
+            text = document.editor.toPlainText() if path is None or modified else ""
+            tabs.append(
+                SessionTab(
+                    path=path,
+                    text=text,
+                    modified=modified,
+                    cursor=document.editor.textCursor().position(),
+                )
+            )
+        save_session(self._settings, tabs, self._tabs.currentIndex())
 
     # -- edit delegation ---------------------------------------------------
 
@@ -593,6 +691,17 @@ class MainWindow(QMainWindow):
 
     def _select_all(self) -> None:
         self._delegate_edit("selectAll")
+
+    def _show_find(self) -> None:
+        self._find_replace(replace=False)
+
+    def _show_replace(self) -> None:
+        self._find_replace(replace=True)
+
+    def _find_replace(self, replace: bool) -> None:
+        if self._find_dialog is None:
+            self._find_dialog = FindReplaceDialog(self._tabs.current_editor, self)
+        self._find_dialog.show_for(replace)
 
     def _save_output(self) -> None:
         """Write the console (REPL) transcript to a text file."""
@@ -658,25 +767,22 @@ class MainWindow(QMainWindow):
             self.refresh_views()
 
     def _load_file_into_clips(self) -> None:
-        start_dir = ""
-        current = self._tabs.current_document()
-        if current is not None and current.path is not None:
-            start_dir = str(current.path.parent)
         file_name, _ = QFileDialog.getOpenFileName(
-            self, self.tr("Load CLIPS file"), start_dir, self._file_filter()
+            self, self.tr("Load CLIPS file"), self._start_directory(), self._file_filter()
         )
         if file_name:
+            self._remember_directory(file_name)
             self._load_path_into_clips(Path(file_name))
 
     def _batch_load_file_into_clips(self) -> None:
-        start_dir = ""
-        current = self._tabs.current_document()
-        if current is not None and current.path is not None:
-            start_dir = str(current.path.parent)
         file_name, _ = QFileDialog.getOpenFileName(
-            self, self.tr("Batch load CLIPS file"), start_dir, self._file_filter()
+            self,
+            self.tr("Batch load CLIPS file"),
+            self._start_directory(),
+            self._file_filter(),
         )
         if file_name:
+            self._remember_directory(file_name)
             self._batch_load_path(Path(file_name))
 
     def _batch_load_path(self, path: Path) -> None:
@@ -987,5 +1093,6 @@ class MainWindow(QMainWindow):
             if not self._maybe_save(document):
                 event.ignore()
                 return
+        self._save_window_state()
         self._save_session()
         event.accept()

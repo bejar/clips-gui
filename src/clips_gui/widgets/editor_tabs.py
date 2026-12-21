@@ -14,8 +14,7 @@ from .editor import CodeEditor
 class EditorTabs(QTabWidget):
     """One closable, movable tab per open document.
 
-    Always keeps at least one tab: removing the last document immediately
-    adds a fresh empty untitled one.
+    The widget can be empty: closing the last tab leaves no documents.
     """
 
     currentDocumentChanged = Signal()
@@ -92,16 +91,13 @@ class EditorTabs(QTabWidget):
         return self.indexOf(document.editor)
 
     def remove_document(self, index: int) -> None:
-        """Remove a tab; if it was the last one, add an empty untitled tab."""
+        """Remove a tab (the widget may end up with no tabs)."""
         self._remove_at(index)
-        if self.count() == 0:
-            self.add_document()
 
     def clear_documents(self) -> None:
-        """Remove every tab and leave a single empty untitled one."""
+        """Remove every tab."""
         while self.count():
             self._remove_at(0)
-        self.add_document()
 
     def _remove_at(self, index: int) -> None:
         document = self.document_at(index)

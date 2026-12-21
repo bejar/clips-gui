@@ -41,9 +41,13 @@ clips-gui
   current-line highlight; jumps to the offending line when loading fails
 - Parenthesis matching: the pair next to the cursor is highlighted, with
   unmatched parentheses shown in an error color (strings/comments ignored)
+- Find and replace in the editor (Edit > Find... / Replace..., Ctrl+F / Ctrl+H)
+  with match-case, find next/previous and replace all
 - New / Open (multiple files at once) / Save / Save As / Close Tab for `.clp`
   files; reopening a file focuses its existing tab
-- Session restore: the tabs from the previous session reopen on launch
+- Session restore: the tabs from the previous session reopen on launch with
+  their contents (untitled and unsaved buffers included), along with the window
+  position/size and the last directory used by file dialogs
 - Load the current tab's buffer or a file from disk into the CLIPS interpreter;
   loads add to the current session (constructs and facts are kept, so a program
   can span several files) - use Clear Engine to start fresh; batch files run in
@@ -62,6 +66,7 @@ clips-gui
   context menu (Ctrl+wheel)
 - Debug helpers: watch rules/facts/activations, rule breakpoints, matches
 - English, Spanish and Catalan interface (View > Language; applies on restart)
+- Light and dark themes (View > Theme), switched live and remembered between sessions
 - Reset, Clear Engine, or Clear Working Memory (facts + instances, keeping rules)
 - Output console captures CLIPS stdout/stderr, including load errors
 

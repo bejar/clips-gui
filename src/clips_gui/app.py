@@ -13,6 +13,7 @@ from .clips_process import find_clips_binary
 from .engine import Engine
 from .i18n import get_language, install_translators
 from .main_window import MainWindow
+from .theme import apply_theme, get_theme
 
 
 def app_icon() -> QIcon:
@@ -29,6 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setWindowIcon(app_icon())
 
     settings = QSettings()
+    apply_theme(app, get_theme(settings))
     install_translators(app, get_language(settings))
 
     engine = Engine(binary=find_clips_binary(settings))

@@ -133,13 +133,30 @@ class ClipsHighlighter(QSyntaxHighlighter):
 
     def __init__(self, document: QTextDocument, dark: bool = False) -> None:
         super().__init__(document)
-        colors = _DARK_COLORS if dark else _LIGHT_COLORS
+        self._dark = dark
+        self._rules: list[tuple[QRegularExpression, QTextCharFormat]] = []
+        self._rebuild_rules()
+
+    @property
+    def is_dark(self) -> bool:
+        return self._dark
+
+    def set_dark(self, dark: bool) -> None:
+        """Switch the color scheme and refresh the document."""
+        if dark == self._dark:
+            return
+        self._dark = dark
+        self._rebuild_rules()
+        self.rehighlight()
+
+    def _rebuild_rules(self) -> None:
+        colors = _DARK_COLORS if self._dark else _LIGHT_COLORS
 
         def fmt(key: str, **kwargs: bool) -> QTextCharFormat:
             return _text_format(colors[key], **kwargs)
 
         # Later rules win on overlap, so strings and comments come last.
-        self._rules: list[tuple[QRegularExpression, QTextCharFormat]] = [
+        self._rules = [
             (QRegularExpression(r"(?<![\w-])-?\d+(?:\.\d+)?(?![\w-])"), fmt("number")),
             (QRegularExpression(r"\$\?[A-Za-z_][\w\-]*|\?[A-Za-z_][\w\-]*"), fmt("variable")),
             (QRegularExpression(r"\*[\w\-]+\*"), fmt("global")),
