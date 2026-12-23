@@ -89,6 +89,30 @@ class SaveOutputTest(unittest.TestCase):
         self.assertIn("CLIPS> (clear)", self.window._console.toPlainText())
 
     @unittest.skipUnless(CLIPS, "CLIPS interpreter not installed")
+    def test_load_buffer_echoes_command(self) -> None:
+        self.window._new_file()
+        self.window._tabs.current_editor().setPlainText("(defrule r1 (a) =>)")
+        self.window._load_into_clips()
+        self.assertIn(
+            'CLIPS> (load "untitled-1.clp")', self.window._console.toPlainText()
+        )
+
+    @unittest.skipUnless(CLIPS, "CLIPS interpreter not installed")
+    def test_load_file_echoes_command(self) -> None:
+        path = self.tmp / "rules.clp"
+        path.write_text("(defrule r1 (a) =>)\n", encoding="utf-8")
+        self.window._load_path_into_clips(path)
+        self.assertIn('CLIPS> (load "rules.clp")', self.window._console.toPlainText())
+
+    @unittest.skipUnless(CLIPS, "CLIPS interpreter not installed")
+    def test_failed_load_still_echoes_command(self) -> None:
+        path = self.tmp / "broken.clp"
+        path.write_text("(defrule broken (a) =>\n", encoding="utf-8")
+        self.window._load_path_into_clips(path)
+        self.assertIn('CLIPS> (load "broken.clp")', self.window._console.toPlainText())
+        self.assertEqual(self.window.statusBar().currentMessage(), "Load failed")
+
+    @unittest.skipUnless(CLIPS, "CLIPS interpreter not installed")
     def test_batch_load_path_updates_views(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "batch.clp"

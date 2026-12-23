@@ -18,6 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QPlainTextEdit, QTextEdit, QWidget
 
+from .completion import CompletionAssistant
 from .highlighter import ClipsHighlighter, is_dark_palette
 
 
@@ -58,8 +59,20 @@ class CodeEditor(QPlainTextEdit):
         self.cursorPositionChanged.connect(self._highlight_current_line)
 
         self.highlighter = ClipsHighlighter(self.document(), is_dark_palette(self.palette()))
+        self._completion = CompletionAssistant(self)
         self._update_line_number_area_width()
         self._highlight_current_line()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self._completion.key_press(event):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+        self._completion.after_key(event)
+
+    def set_autocomplete_enabled(self, enabled: bool) -> None:
+        """Turn keyword completion in the editor on or off."""
+        self._completion.set_enabled(enabled)
 
     def set_dark(self, dark: bool) -> None:
         """Apply the dark or light color scheme."""

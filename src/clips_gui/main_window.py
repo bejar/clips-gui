@@ -37,6 +37,7 @@ from .widgets.settings_dialog import SettingsDialog
 
 _WINDOW_GEOMETRY_KEY = "window/geometry"
 _LAST_DIRECTORY_KEY = "files/last-directory"
+_AUTOCOMPLETE_KEY = "ui/autocomplete"
 
 
 class MainWindow(QMainWindow):
@@ -51,6 +52,10 @@ class MainWindow(QMainWindow):
         self._find_dialog: FindReplaceDialog | None = None
 
         self._tabs = EditorTabs(self)
+        self._autocomplete_enabled = self._settings.value(
+            _AUTOCOMPLETE_KEY, True, type=bool
+        )
+        self._tabs.set_autocomplete_enabled(self._autocomplete_enabled)
         self.setCentralWidget(self._tabs)
 
         self._console = CliConsole(self, settings=self._settings)
@@ -412,6 +417,12 @@ class MainWindow(QMainWindow):
             self._theme_group.addAction(theme_action)
             theme_menu.addAction(theme_action)
 
+        self._autocomplete_action = QAction(self.tr("&Autocomplete"), self)
+        self._autocomplete_action.setCheckable(True)
+        self._autocomplete_action.setChecked(self._autocomplete_enabled)
+        self._autocomplete_action.toggled.connect(self._toggle_autocomplete)
+        view_menu.addAction(self._autocomplete_action)
+
         help_menu = self.menuBar().addMenu(self.tr("&Help"))
         about_action = self._action(self.tr("&About CLIPS GUI"), self._show_about)
         help_menu.addAction(about_action)
@@ -546,6 +557,11 @@ class MainWindow(QMainWindow):
         self._console.set_dark(dark)
         for document in self._tabs.documents():
             document.editor.set_dark(dark)
+
+    def _toggle_autocomplete(self, enabled: bool) -> None:
+        self._autocomplete_enabled = enabled
+        self._tabs.set_autocomplete_enabled(enabled)
+        self._settings.setValue(_AUTOCOMPLETE_KEY, enabled)
 
     # -- file state --------------------------------------------------------
 
@@ -751,6 +767,9 @@ class MainWindow(QMainWindow):
         if not text.strip():
             self.statusBar().showMessage(self.tr("Editor is empty"), 3000)
             return
+        document = self._tabs.current_document()
+        name = document.name if document is not None else "<editor buffer>"
+        self._console.echo_command(f'(load "{quote_clips_string(name)}")')
         try:
             self._engine.load_text(text)
         except EngineError as exc:
@@ -793,6 +812,7 @@ class MainWindow(QMainWindow):
         self._repl_submit(f'(batch* "{quote_clips_string(str(path))}")', echo=True)
 
     def _load_path_into_clips(self, path: Path) -> None:
+        self._console.echo_command(f'(load "{quote_clips_string(path.name)}")')
         try:
             self._engine.load_file(path)
         except EngineError as exc:

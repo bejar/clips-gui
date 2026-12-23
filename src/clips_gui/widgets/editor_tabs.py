@@ -28,6 +28,7 @@ class EditorTabs(QTabWidget):
         self.setDocumentMode(True)
         self._documents: list[EditorDocument] = []
         self._untitled_counter = 0
+        self._autocomplete_enabled = True
         self.tabCloseRequested.connect(self.closeRequested)
         self.currentChanged.connect(self.currentDocumentChanged)
 
@@ -36,6 +37,7 @@ class EditorTabs(QTabWidget):
     def add_document(self, text: str = "", path: Path | None = None) -> EditorDocument:
         """Create a tab, optionally backed by a file, and make it current."""
         editor = CodeEditor(self)
+        editor.set_autocomplete_enabled(self._autocomplete_enabled)
         if text:
             editor.setPlainText(text)
         editor.document().setModified(False)
@@ -79,6 +81,16 @@ class EditorTabs(QTabWidget):
     def current_editor(self) -> CodeEditor | None:
         document = self.current_document()
         return document.editor if document is not None else None
+
+    @property
+    def autocomplete_enabled(self) -> bool:
+        return self._autocomplete_enabled
+
+    def set_autocomplete_enabled(self, enabled: bool) -> None:
+        """Apply the completion setting to every open document."""
+        self._autocomplete_enabled = enabled
+        for document in self._documents:
+            document.editor.set_autocomplete_enabled(enabled)
 
     def find_by_path(self, path: Path) -> EditorDocument | None:
         resolved = path.resolve()

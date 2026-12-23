@@ -39,8 +39,10 @@ clips-gui
 
 - Multi-tab CLIPS editor with syntax highlighting, line numbers and
   current-line highlight; `defrule`, `deffunction`, `defclass`, `definstances`
-  and `defmodule` constructs get subtle background tints; jumps to the
-  offending line when loading fails
+  and `defmodule` constructs get subtle background tints; keyword completion
+  while typing (Tab/Enter accepts, Esc dismisses, closes an open parenthesis
+  and skips over the existing `)`; toggle under View > Autocomplete); jumps to
+  the offending line when loading fails
 - Parenthesis matching: the pair next to the cursor is highlighted, with
   unmatched parentheses shown in an error color (strings/comments ignored)
 - Find and replace in the editor (Edit > Find... / Replace..., Ctrl+F / Ctrl+H)
